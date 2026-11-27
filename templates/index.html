@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StockPattern</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<div class="app">
+  <aside id="side">
+    <div class="brand">📈 StockPattern</div>
+    <nav class="menu">
+      <button data-view="recs">⭐ 오늘의 추천</button>
+      <button data-view="analyze" class="on">종목 분석</button>
+      <button data-view="groups">그룹(패턴) 탐색</button>
+      <button data-view="backtest">백테스트</button>
+      <button data-view="fund">가치·재무</button>
+      <button data-view="model">모델 학습/설정</button>
+    </nav>
+
+    <label for="q">종목 검색</label>
+    <div class="search">
+      <input id="q" placeholder="종목명 또는 코드" autocomplete="off">
+      <ul id="suggest" hidden></ul>
+    </div>
+
+    <label for="win">패턴 윈도우</label>
+    <select id="win">
+      <option value="120">120일 (+20/250 다중)</option>
+      <option disabled>60일 (미학습)</option>
+      <option disabled>250일 (미학습)</option>
+    </select>
+
+    <label for="hold">보유 기간</label>
+    <select id="hold">
+      <option value="20">20일 (검증 기준)</option>
+      <option value="10">10일</option>
+      <option value="5">5일</option>
+    </select>
+
+    <label for="minn">최소 표본수</label>
+    <input id="minn" type="number" value="300" min="0" step="100">
+
+    <label for="capital">총 투자가능 금액 (원)</label>
+    <input id="capital" inputmode="numeric" value="10,000,000">
+
+    <label for="risk">1회 허용 손실 상한 (%)</label>
+    <input id="risk" type="number" value="2.0" min="0.1" max="10" step="0.1">
+
+    <label for="maxpos">최대 보유 종목수</label>
+    <input id="maxpos" type="number" value="10" min="1" max="30">
+
+    <label for="mode">매매 모드</label>
+    <select id="mode">
+      <option>알림</option>
+      <option disabled>반자동(승인) — 준비 중</option>
+      <option disabled>자동(모의) — 준비 중</option>
+    </select>
+
+    <button id="run" class="primary">분석 실행</button>
+    <div class="status" id="status">불러오는 중…</div>
+  </aside>
+
+  <main>
+    <header class="top" id="topbar">
+      <h1 id="t-name">종목을 검색하세요</h1><span id="t-code" class="mute"></span>
+      <span id="t-close" class="big"></span><span id="t-chg"></span><span id="t-date" class="mute small"></span>
+    </header>
+    <div class="tabs">
+      <button data-view="analyze" class="on">분석 결과</button>
+      <button data-view="groups">그룹 탐색</button>
+      <button data-view="backtest">백테스트</button>
+      <button data-view="fund">가치·재무</button>
+    </div>
+
+    <!-- ====================== 분석 결과 -->
+    <section id="view-analyze" class="view">
+      <div id="a-empty" class="empty">
+        <p>왼쪽에서 종목을 검색하고 <b>분석 실행</b>을 누르세요. 최근 120일 차트 패턴을 학습된 10개 그룹에 매칭해,
+          같은 그룹의 과거 결과로 매수·관망·회피와 보유 기간을 알려드립니다.</p>
+        <div class="legend3">
+          <div class="g-buy">✅ 매수 — 검증된 우호 신호, 20거래일 보유 추천</div>
+          <div class="g-neutral">⏸ 중립 — 관망 (보유 중이면 유지)</div>
+          <div class="g-avoid">⚠️ 회피 — 신규 매수 자제, 보유 시 비중 축소 검토</div>
+        </div>
+      </div>
+      <div id="a-body" hidden>
+        <ul id="warn" class="warn"></ul>
+        <div class="grid">
+          <div class="card c4"><h3>매칭 그룹</h3><div id="c-group"></div></div>
+          <div class="card c4"><h3 id="h-timing">타이밍 신호</h3><div id="c-timing"></div></div>
+          <div class="card c4"><h3>권장 매매 계획</h3><div id="c-plan"></div></div>
+
+          <div class="card c12"><h3>내 종목은 어떤 패턴과 비슷한가 — 10개 패턴 그룹별 유사도 <a href="#" class="link" data-goto="groups">패턴 전체 보기 →</a></h3><div id="c-sims" class="sims"></div></div>
+
+          <div class="card c12"><h3 id="h-alloc">자금 배분 · 분할 매매 계획</h3><div id="c-alloc"></div></div>
+
+          <div class="card c8"><h3>캔들차트 · 이동평균(20/60/120) · 볼린저밴드</h3><div id="chart" class="chartbox"></div></div>
+          <div class="card c4"><h3>내 패턴 vs 그룹 대표 패턴 (최근 120일 → 오늘 이후 20일)</h3><div class="cbox"><canvas id="pattern"></canvas></div><div id="pattern-note" class="small mute" style="margin-top:6px"></div></div>
+
+          <div class="card c7"><h3 id="h-dist">같은 그룹의 과거 수익률 분포</h3><div class="cbox s"><canvas id="dist"></canvas></div></div>
+          <div class="card c5"><h3>가장 비슷했던 과거 사례</h3><table id="similar"></table></div>
+
+          <div class="card c12"><h3>주요 지표</h3><div id="ind" class="ind"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================== 그룹 탐색 -->
+    <section id="view-groups" class="view" hidden>
+      <p class="mute small" id="g-intro"></p>
+      <div id="g-grid" class="grid"></div>
+      <div id="g-detail" class="grid"></div>
+    </section>
+
+    <!-- ====================== 오늘의 추천 -->
+    <section id="view-recs" class="view" hidden>
+      <div id="r-summary" class="grid"></div>
+      <div class="grid">
+        <div class="card c8"><h3>✅ 매수 등급 상위 (클릭하면 상세 분석)</h3><table id="r-buy" class="click"></table></div>
+        <div class="card c4"><h3>⚠️ 회피 등급 예시</h3><table id="r-avoid" class="click"></table></div>
+        <div class="card c4"><h3>시장 레짐 (KOSPI 추세, 참고)</h3><div id="mk-state"></div></div>
+        <div class="card c8"><h3>KOSPI 최근 1년</h3><div id="mk-chart" class="chartbox small"></div></div>
+      </div>
+    </section>
+
+    <!-- ====================== 백테스트 -->
+    <section id="view-backtest" class="view" hidden>
+      <div class="grid">
+        <div class="card c12"><h3>검증 방법</h3>
+          <p class="small">2019~2026 각 연도를 <b>그 이전 데이터만으로</b> 학습한 모델로 판정(walk-forward). 등급별로 이후 실제 수익률(다음날 시가 진입, 매매비용 0.43% 차감)을 집계했습니다. 등급 간 차이가 해마다 같은 방향으로 유지되는지가 핵심입니다.</p></div>
+        <div class="card c12"><h3>등급별 이후 성과</h3><table id="b-grade"></table></div>
+        <div class="card c12"><h3>연도별 20일 평균 수익률 (비용 후)</h3><div class="cbox"><canvas id="b-year"></canvas></div><table id="b-year-t"></table></div>
+      </div>
+    </section>
+
+    <!-- ====================== 가치·재무 -->
+    <section id="view-fund" class="view" hidden>
+      <div id="f-body" class="grid"></div>
+    </section>
+
+    <!-- ====================== 모델 -->
+    <section id="view-model" class="view" hidden>
+      <div id="m-body" class="grid"></div>
+    </section>
+
+    <footer>과거 데이터 기반 통계이며 투자 자문이 아닙니다. 수익을 보장하지 않으며, 최종 판단과 책임은 사용자에게 있습니다. 상승=빨강 / 하락=파랑 (국내 관례)</footer>
+  </main>
+</div>
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

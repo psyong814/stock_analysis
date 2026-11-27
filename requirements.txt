@@ -1,0 +1,13 @@
+# Python 3.13
+pandas>=2.3
+numpy>=2.2
+pyarrow>=20
+finance-datareader>=0.9.200
+pykrx>=1.2
+scikit-learn>=1.6
+lightgbm>=4.6
+joblib>=1.4
+flask>=3.1
+requests>=2.32
+python-dotenv>=1.1
+tqdm>=4.67

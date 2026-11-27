@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GUI 예상 이미지 (목업)</title>
+<style>
+  :root{--bg:#0f1420;--panel:#171e2e;--line:#263049;--text:#e6ebf5;--mute:#8b97b1;--up:#ef4d4d;--down:#4d8bef;--acc:#7c5cff;--ok:#2fbf8f}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Malgun Gothic",system-ui,sans-serif}
+  .app{display:grid;grid-template-columns:clamp(240px,15%,300px) 1fr;height:100vh}
+  aside{background:var(--panel);border-right:1px solid var(--line);padding:16px 14px;overflow:auto}
+  aside h1{font-size:15px;margin:0 0 14px;color:var(--acc)}
+  .menu a{display:block;padding:8px 10px;border-radius:6px;color:var(--mute);text-decoration:none;margin-bottom:2px}
+  .menu a.on,.menu a:hover{background:#222b42;color:var(--text)}
+  label{display:block;font-size:12px;color:var(--mute);margin:14px 0 4px}
+  input,select{width:100%;padding:7px 9px;background:var(--bg);border:1px solid var(--line);border-radius:6px;color:var(--text)}
+  button{width:100%;margin-top:16px;padding:9px;border:0;border-radius:6px;background:var(--acc);color:#fff;font-weight:700;cursor:pointer}
+  main{padding:16px 20px;overflow:auto}
+  .top{display:flex;align-items:baseline;gap:14px;margin-bottom:12px}
+  .top h2{margin:0;font-size:20px}
+  .up{color:var(--up)}.down{color:var(--down)}
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:14px}
+  .tabs span{padding:8px 14px;color:var(--mute);border-bottom:2px solid transparent}
+  .tabs .on{color:var(--text);border-color:var(--acc)}
+  .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+  .card h3{margin:0 0 8px;font-size:13px;color:var(--mute);font-weight:600}
+  .c4{grid-column:span 4}.c5{grid-column:span 5}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
+  .big{font-size:22px;font-weight:700}
+  .badge{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;background:#1f3b34;color:var(--ok)}
+  .bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:6px 0}
+  .bar i{display:block;height:100%;background:var(--acc)}
+  .kv{display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px dashed var(--line)}
+  svg{width:100%;height:auto;display:block}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left}
+  th{color:var(--mute);font-weight:600}
+  .foot{margin-top:14px;font-size:11px;color:var(--mute)}
+  @media(max-width:900px){.app{grid-template-columns:1fr}aside{display:none}.c4,.c5,.c7,.c8{grid-column:span 12}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <h1>📈 StockPattern</h1>
+    <div class="menu">
+      <a href="#">⭐ 오늘의 추천</a>
+      <a class="on" href="#">종목 분석</a>
+      <a href="#">그룹(패턴) 탐색</a>
+      <a href="#">백테스트</a>
+      <a href="#">가치·재무</a>
+      <a href="#">모델 학습/설정</a>
+    </div>
+    <label>종목 검색</label><input value="삼성전자 (005930)">
+    <label>패턴 윈도우</label><select><option>120일 (+20/250 다중)</option><option>60일</option><option>250일</option></select>
+    <label>보유 기간</label><select><option>10일</option><option>5일</option><option>20일</option><option>60일</option></select>
+    <label>최소 표본수</label><input type="number" value="300">
+    <label>총 투자가능 금액 (원)</label><input value="10,000,000">
+    <label>1회 허용 손실 상한 (%)</label><input value="2.0">
+    <label>최대 보유 종목수</label><input type="number" value="5">
+    <label>매매 모드</label><select><option>알림</option><option>반자동(승인)</option><option>자동(모의)</option></select>
+    <button>분석 실행</button>
+  </aside>
+  <main>
+    <div class="top"><h2>삼성전자 <small style="color:var(--mute)">005930</small></h2><span class="big up">78,400</span><span class="up">▲ 1.2%</span></div>
+    <div class="tabs"><span class="on">분석 결과</span><span>그룹 탐색</span><span>백테스트</span><span>가치·재무</span></div>
+    <div class="grid">
+      <div class="card c12">
+        <h3>⭐ 오늘의 추천 Top 5 · 2026-11-20 장 마감 기준 · 시장 레짐: 상승장 · 텔레그램 18:00 발송 완료</h3>
+        <table>
+          <tr><th>등급</th><th>종목</th><th>매칭 그룹</th><th>10일 상승확률</th><th>기대수익(비용후)</th><th>손익비</th><th>권장금액</th><th>추천 이유</th></tr>
+          <tr><td class="up">A</td><td>종목 A</td><td>C7 저점 반등형</td><td class="up">61% (+9%p)</td><td>+3.1%</td><td>1.9</td><td>200만</td><td>외국인 4일 순매수 · 업종 RS 상위 10%</td></tr>
+          <tr><td class="up">A</td><td>종목 B</td><td>C2 박스 돌파형</td><td class="up">59% (+7%p)</td><td>+2.8%</td><td>2.1</td><td>200만</td><td>거래량 180% 동반 신고가 돌파</td></tr>
+          <tr><td>B</td><td>종목 C</td><td>C3 눌림목</td><td>57% (+5%p)</td><td>+1.9%</td><td>1.6</td><td>150만</td><td>20일선 지지 · 기관 순매수</td></tr>
+          <tr><td>B</td><td>종목 D</td><td>C7 저점 반등형</td><td>56% (+4%p)</td><td>+1.7%</td><td>1.5</td><td>150만</td><td>RSI(2) 과매도 반등 · 장기 상승추세</td></tr>
+          <tr><td style="color:var(--mute)">C</td><td>종목 E</td><td>C5 저변동 횡보</td><td>54% (+2%p)</td><td>+0.9%</td><td>1.3</td><td>관찰</td><td>변동성 수축 진행 중</td></tr>
+        </table>
+        <div class="kv" style="margin-top:6px"><span>추천 전진 성과 (최근 3개월, 10일 후 기준)</span><span>적중률 56% · 평균 +1.4% · 추천 62건</span></div>
+      </div>
+      <div class="card c4">
+        <h3>매칭 그룹</h3>
+        <div class="big">C7 · 저점 반등형</div>
+        <div class="kv"><span>확신도</span><span>68%</span></div>
+        <div class="bar"><i style="width:68%"></i></div>
+        <div class="kv"><span>2위 그룹</span><span>C3 눌림목 21%</span></div>
+        <div class="kv"><span>시장 레짐</span><span>상승장 (200일선 위)</span></div>
+      </div>
+      <div class="card c4">
+        <h3>타이밍 신호 (10일 보유)</h3>
+        <div class="big up">매수 우호 <span class="badge">신뢰 중</span></div>
+        <div class="kv"><span>상승확률</span><span class="up">58% <small style="color:var(--mute)">(기준 52%)</small></span></div>
+        <div class="kv"><span>하락확률</span><span class="down">42%</span></div>
+        <div class="kv"><span>평균/중앙 수익</span><span>+2.9% / +2.1%</span></div>
+        <div class="kv"><span>표본수 n</span><span>1,284</span></div>
+      </div>
+      <div class="card c4">
+        <h3>권장 매매 계획</h3>
+        <div class="kv"><span>진입</span><span>내일 시가 ±0.5%</span></div>
+        <div class="kv"><span>목표가</span><span class="up">+7% (79% 도달권)</span></div>
+        <div class="kv"><span>손절가</span><span class="down">-4% (MAE 75%)</span></div>
+        <div class="kv"><span>최적 보유</span><span>10 거래일</span></div>
+        <div class="kv"><span>기대값(비용반영)</span><span>+2.4%</span></div>
+      </div>
+
+      <div class="card c12">
+        <h3>자금 배분 · 분할 매매 계획 (총 1,000만 원 · 위험 상한 2% · 최대 5종목 · 보유 최대 10일)</h3>
+        <table>
+          <tr><th>구분</th><th>조건</th><th>비중</th><th>금액/수량</th><th>가격</th></tr>
+          <tr><td class="up">1차 매수</td><td>내일 시가 이후 확인 진입</td><td>40%</td><td>80만 원 · 10주</td><td>~78,400</td></tr>
+          <tr><td class="up">2차 매수</td><td>+1~2% 후 지지 확인 / 20일선 눌림</td><td>30%</td><td>60만 원 · 8주</td><td>79,200~80,000</td></tr>
+          <tr><td class="up">3차 매수</td><td>거래량 동반 재상승</td><td>30%</td><td>60만 원 · 8주</td><td>-</td></tr>
+          <tr><td class="down">1차 매도</td><td>+1R(+4%) 도달 → 손절 본전 상향</td><td>1/3</td><td>9주</td><td>81,500</td></tr>
+          <tr><td class="down">2차 매도</td><td>목표가(MFE 분위수)</td><td>1/3</td><td>9주</td><td>83,900</td></tr>
+          <tr><td class="down">3차 매도</td><td>트레일링 스톱(3×ATR) 또는 10거래일 시간청산</td><td>나머지</td><td>8주</td><td>추적</td></tr>
+          <tr><td>손절</td><td>전량 · 손절가 이탈/하락군 전환</td><td>100%</td><td>최대손실 ≈ 8.2만 원(0.8%)</td><td>75,300</td></tr>
+        </table>
+        <div class="kv" style="margin-top:6px"><span>권장 총 매수금액</span><span>200만 원 (총자산 20%, 종목 상한 적용 · 위험 2% 상한 미도달) · 보유 2/5종목</span></div>
+      </div>
+
+      <div class="card c8">
+        <h3>캔들차트 + 이동평균 (진입 신호 ▲)</h3>
+        <svg viewBox="0 0 700 220">
+          <g stroke="#263049"><line x1="0" y1="55" x2="700" y2="55"/><line x1="0" y1="110" x2="700" y2="110"/><line x1="0" y1="165" x2="700" y2="165"/></g>
+          <polyline fill="none" stroke="#7c5cff" stroke-width="2" points="0,150 60,160 120,175 180,170 240,150 300,130 360,120 420,100 480,90 540,95 600,80 660,70"/>
+          <g stroke-width="8">
+            <line x1="40" y1="140" x2="40" y2="165" stroke="#4d8bef"/><line x1="90" y1="150" x2="90" y2="185" stroke="#4d8bef"/>
+            <line x1="140" y1="165" x2="140" y2="190" stroke="#4d8bef"/><line x1="190" y1="160" x2="190" y2="178" stroke="#ef4d4d"/>
+            <line x1="240" y1="135" x2="240" y2="160" stroke="#ef4d4d"/><line x1="290" y1="120" x2="290" y2="140" stroke="#ef4d4d"/>
+            <line x1="340" y1="125" x2="340" y2="145" stroke="#4d8bef"/><line x1="390" y1="105" x2="390" y2="130" stroke="#ef4d4d"/>
+            <line x1="440" y1="90" x2="440" y2="115" stroke="#ef4d4d"/><line x1="490" y1="85" x2="490" y2="105" stroke="#4d8bef"/>
+            <line x1="540" y1="82" x2="540" y2="100" stroke="#ef4d4d"/><line x1="590" y1="68" x2="590" y2="92" stroke="#ef4d4d"/>
+            <line x1="640" y1="60" x2="640" y2="85" stroke="#ef4d4d"/>
+          </g>
+          <text x="640" y="205" fill="#ef4d4d" font-size="14">▲ 신호</text>
+        </svg>
+      </div>
+      <div class="card c4">
+        <h3>내 패턴 vs 그룹 대표 패턴 (정규화)</h3>
+        <svg viewBox="0 0 300 200">
+          <polyline fill="none" stroke="#8b97b1" stroke-width="2" stroke-dasharray="4" points="0,60 40,90 80,150 120,170 160,140 200,110 240,80 300,50"/>
+          <polyline fill="none" stroke="#7c5cff" stroke-width="2.5" points="0,70 40,85 80,140 120,175 160,150 200,115 240,90 300,60"/>
+          <text x="6" y="192" fill="#8b97b1" font-size="11">점선=그룹 대표 / 실선=현재 종목 (유사도 0.91)</text>
+        </svg>
+      </div>
+
+      <div class="card c7">
+        <h3>10일 후 수익률 분포 (그룹 C7 과거 표본)</h3>
+        <svg viewBox="0 0 500 180">
+          <g fill="#4d8bef"><rect x="20" y="130" width="32" height="40"/><rect x="58" y="110" width="32" height="60"/><rect x="96" y="80" width="32" height="90"/><rect x="134" y="50" width="32" height="120"/></g>
+          <g fill="#ef4d4d"><rect x="190" y="20" width="32" height="150"/><rect x="228" y="40" width="32" height="130"/><rect x="266" y="70" width="32" height="100"/><rect x="304" y="100" width="32" height="70"/><rect x="342" y="130" width="32" height="40"/><rect x="380" y="150" width="32" height="20"/></g>
+          <line x1="178" y1="0" x2="178" y2="175" stroke="#e6ebf5" stroke-dasharray="3"/>
+          <text x="184" y="12" fill="#e6ebf5" font-size="11">0%</text>
+          <text x="20" y="178" fill="#8b97b1" font-size="10">-10%                          0%                          +10%</text>
+        </svg>
+      </div>
+      <div class="card c5">
+        <h3>유사 과거 사례 Top 5</h3>
+        <table>
+          <tr><th>종목</th><th>기준일</th><th>유사도</th><th>10일 후</th></tr>
+          <tr><td>SK하이닉스</td><td>2023-03-14</td><td>0.94</td><td class="up">+8.1%</td></tr>
+          <tr><td>현대차</td><td>2021-11-02</td><td>0.93</td><td class="down">-3.2%</td></tr>
+          <tr><td>NAVER</td><td>2020-04-21</td><td>0.92</td><td class="up">+5.6%</td></tr>
+          <tr><td>POSCO홀딩스</td><td>2019-08-30</td><td>0.91</td><td class="up">+1.9%</td></tr>
+          <tr><td>LG화학</td><td>2022-10-17</td><td>0.90</td><td class="up">+6.4%</td></tr>
+        </table>
+      </div>
+    </div>
+    <div class="foot">※ 본 화면은 목업입니다. 수치는 예시이며, 실제 결과는 과거 통계 기반 참고 정보로 투자 자문이 아닙니다. 상승=빨강 / 하락=파랑 (국내 관례).</div>
+  </main>
+</div>
+</body>
+</html>
