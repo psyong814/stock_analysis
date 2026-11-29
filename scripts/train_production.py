@@ -16,9 +16,18 @@ warnings.filterwarnings("ignore")
 
 def main():
     ds = load()
-    prod = train(ds)
+    try:
+        prev = Production.load()                      # 그룹 번호를 이전 모델에 맞추기 위함
+    except Exception:  # noqa: BLE001
+        prev = None
+    prod = train(ds, prev)
     prod.save()
     print(f"운영 모델 저장 (학습 ~{prod.trained_until.date()}), 회피군 {sorted(prod.avoid)}, 기대값+ 군집 {sorted(prod.good)}")
+    if prev is not None:
+        print("그룹 번호 정렬 (이전 모델과 겹침):", {f"G{k}": f"{v:.0%}" for k, v in sorted(prod.prev_overlap.items())})
+        for c in sorted(prod.names):
+            if prev.names.get(c) != prod.names[c]:
+                print(f"  G{c} 이름 변경: {prev.names.get(c)} → {prod.names[c]}")
     print(prod.cluster_stats.assign(name=pd.Series(prod.names)).round(4).to_string())
 
     full = pd.read_parquet(config.DATASET_PATH)

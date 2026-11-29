@@ -53,24 +53,48 @@ class Production:
         return joblib.load(MODEL_PATH)
 
 
-def train(ds: pd.DataFrame) -> Production:
-    """전체 데이터(라벨 확정 구간)로 운영 모델 학습. ds: scripts.p2_walkforward.load() 결과."""
+def align_clusters(km: PatternModel, prev: PatternModel, X: pd.DataFrame) -> dict:
+    """재학습 후 그룹 번호를 이전 모델과 최대한 같게 맞춘다 (KMeans 번호는 학습마다 임의로 붙음).
+
+    같은 학습 데이터를 이전 모델로도 배정 → (새 군집 × 이전 군집) 겹침 표 → 헝가리안 매칭으로 겹침 최대화.
+    새 군집 i 를 이전 번호 perm[i] 로 바꾼다. 반환: 매칭별 겹침 비율(새 군집 기준).
+    """
+    from scipy.optimize import linear_sum_assignment
+    new = km.km_.labels_
+    old = prev.predict(X)
+    k = km.k
+    M = np.zeros((k, k))
+    np.add.at(M, (new, old), 1)
+    r, c = linear_sum_assignment(-M)
+    perm = np.empty(k, dtype=int)
+    perm[r] = c
+    km.km_.cluster_centers_ = km.km_.cluster_centers_[np.argsort(perm)]
+    km.km_.labels_ = perm[new]
+    return {int(perm[i]): float(M[i, perm[i]] / max(M[i].sum(), 1)) for i in range(k)}
+
+
+def train(ds: pd.DataFrame, prev: "Production | None" = None) -> Production:
+    """전체 데이터(라벨 확정 구간)로 운영 모델 학습. ds: scripts.p2_walkforward.load() 결과.
+    prev 를 주면 그룹 번호를 이전 모델에 맞춰 정렬(prev_overlap 에 매칭 겹침 비율 기록)."""
     tr = ds[ds[H20].notna()].copy()
     km = PatternModel(k=10).fit(tr)
+    overlap = align_clusters(km, prev.km, tr) if prev is not None else None
     tr["cluster"] = km.km_.labels_
     st = tr.groupby("cluster").agg(n=("ex10", "size"), ex10=("ex10", "mean"), h20=(H20, "mean"),
                                    p_up20=(H20, lambda s: (s > 0).mean()), h10=("x_T10_s0_t0", "mean"),
                                    mae=("mae10", "median"), mfe=("mfe10", "median"))
     avoid = set(st.ex10.nsmallest(3).index)
     good = set(st.index[st.h20 > 0]) - avoid
-    prof = pd.DataFrame(km.zscores(tr), columns=FEATURES).groupby(tr["cluster"]).mean()
+    prof = pd.DataFrame(km.zscores(tr), columns=FEATURES).groupby(tr["cluster"].to_numpy()).mean()   # 위치 기준 정렬 (인덱스 불일치 방지)
     names = name_clusters(prof)
     X = FEATURES + ["cluster"]
     sub = tr.sample(min(len(tr), 300_000), random_state=0)
     m = lgb.LGBMRegressor(n_estimators=300, learning_rate=0.03, num_leaves=31, min_child_samples=500,
                           subsample=0.8, subsample_freq=1, colsample_bytree=0.8, reg_lambda=5, verbose=-1, random_state=0)
     m.fit(sub[X], sub["ex10"].clip(-0.3, 0.3), categorical_feature=["cluster"])
-    return Production(km, m, names, avoid, good, st, tr.date.max())
+    prod = Production(km, m, names, avoid, good, st, tr.date.max())
+    prod.prev_overlap = overlap
+    return prod
 
 
 def grade_cross_section(prod: Production, cs: pd.DataFrame, ref: np.ndarray | None = None) -> pd.DataFrame:

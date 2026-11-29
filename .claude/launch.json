@@ -4,7 +4,7 @@
     {
       "name": "stockpattern",
       "runtimeExecutable": "C:\\project\\stock_analysis\\.venv\\Scripts\\python.exe",
-      "runtimeArgs": ["app.py"],
+      "runtimeArgs": ["app.py", "--no-browser"],
       "port": 5000
     }
   ]

@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 import config
-from core import index_timing, live
+from core import analog, index_timing, live
 from core.data_loader import fetch_listing
 from core.features import shape_vectors
 from core.recommend import HOLD_DAYS, VALIDATED, Production, explain
@@ -45,7 +45,7 @@ class Service:
         self.reload()
 
     def _files_mtime(self):
-        return tuple(p.stat().st_mtime if p.exists() else 0 for p in (live.CS_PATH, live.ASSETS_PATH))
+        return tuple(p.stat().st_mtime if p.exists() else 0 for p in (live.CS_PATH, live.ASSETS_PATH, analog.ANALOG_PATH))
 
     def fresh(self):
         """데이터 파일(최신 등급·자산)이 바뀌었으면 자동으로 다시 읽는다 — 서버 재시작 불필요."""
@@ -58,6 +58,7 @@ class Service:
             self.prod = Production.load()
             self.cs = pd.read_parquet(live.CS_PATH)
             self.assets = joblib.load(live.ASSETS_PATH)
+            self.analog = joblib.load(analog.ANALOG_PATH) if analog.ANALOG_PATH.exists() else None
             self.listing = fetch_listing()
             self.names = self.listing.set_index("code")["name"].to_dict()
             self.fund = pd.read_parquet(live.FUND_PATH).set_index("code") if live.FUND_PATH.exists() else pd.DataFrame()
@@ -124,6 +125,11 @@ class Service:
         price = price[price.index <= pd.Timestamp(row["date"])]       # 등급 기준일까지만 (갱신 중 불일치 방지)
         my_shape = shape_vectors(price["close"].to_numpy(), np.array([len(price) - 1]))[0]
         plan = self._plan(row, hs, capital, risk, max_pos, hold)
+        an = self._analog(row, my_shape)
+        if an and row.grade == "회피" and row.get("avoid_strength") in ("강", "약"):
+            warnings.insert(0, "회피 강도 '강': 비슷했던 과거 사례들도 대체로 약했습니다 (검증: 이후 20일 평균 −1.6%)."
+                            if row.avoid_strength == "강" else
+                            "회피 강도 '약': 회피 등급이지만 비슷했던 과거 사례 결과는 상대적으로 양호했습니다 (검증: 이후 20일 평균 −0.5%). 보유 중이면 급하게 던질 필요는 낮습니다.")
         return _py({
             "code": code, "name": self.names.get(code, code), "market": row.market, "date": row["date"],
             "close": row.close, "change": price["close"].pct_change().iloc[-1], "mcap": row.mcap,
@@ -131,18 +137,26 @@ class Service:
             "timing": {"grade": row.grade, "p_up": H["p_up"], "p_down": 1 - H["p_up"], "mean": H["mean"], "median": H["median"],
                        "n": H["n"], "q10": H["q10"], "q90": H["q90"], "validated": VALIDATED[row.grade]},
             "group": {"id": c, "name": self.prod.names[c], "class": self.group_class(c), "conf": row.match_conf,
-                      "second": self.prod.names[int(row.cluster2)], "rank": row.rank_},
+                      "second": self.prod.names[int(row.cluster2)], "rank": row.rank_,
+                      **self._rank_pos(row.score)},
             "similarity": self._group_sims(row),
             "regime": {"state": (self.regime or {}).get("state"), "rule": (self.regime or {}).get("rule")},
             "plan": plan,
             "chart": self._chart(price),
             "pattern": {"mine": my_shape, "group": self.assets["mean_shape"][c],
-                        "future": self.assets.get("fpath", {}).get(c)},
+                        "future": an if an else self.assets.get("fpath", {}).get(c),
+                        "future_src": f"비슷했던 과거 사례 {an['k']}개" if an else f"같은 그룹 G{c} 과거 사례"},
+            "analog": an,
             "dist": {"bins": self.assets["bins"], "counts": self.assets["hist"][c][hold]},
             "similar": self._similar(row, c),
             "indicators": {k: row[k] for k in ("rsi14", "bb_pctb", "ma_dist_20", "ma_dist_60", "ma_dist_200", "r20", "r120",
                                                "dd_250", "vol_ratio_5_60", "atr_pct")},
         })
+
+    def _rank_pos(self, score: float) -> dict:
+        """오늘 유니버스 안에서 모델 점수 순위 (1위 = 점수 최고). 유니버스 밖 종목도 유니버스 점수 사이 위치로 계산."""
+        u = self.cs.loc[self.cs.in_universe, "score"].to_numpy()
+        return {"rank_pos": int((u > score).sum()) + 1, "n_uni": int(len(u))}
 
     def _group_sims(self, row: pd.Series) -> list[dict]:
         emb = self.prod.km.embed(row.to_frame().T)
@@ -200,6 +214,19 @@ class Service:
             "ma20": series(ma[20]), "ma60": series(ma[60]), "ma120": series(ma[120]),
             "bb_up": series(ma[20] + 2 * sd), "bb_dn": series(ma[20] - 2 * sd),
         }
+
+    def _analog(self, row: pd.Series, my_shape: np.ndarray) -> dict | None:
+        """유사 사례 K=200 예측 (모양+맥락). 등급은 바꾸지 않고 참고 예측·회피 강도로만 사용 (P2-f)."""
+        if self.analog is None:
+            return None
+        shape = np.asarray(row["shape"]) if "shape" in row and row["shape"] is not None else my_shape
+        q = analog.query(self.analog, shape, row[analog.CTX].to_numpy("float64"), code=row.code)
+        for x in q["cases"]:
+            x["name"] = self.names.get(x["code"], x["code"])
+        uni = self.cs[self.cs.in_universe & self.cs.an_ex_raw.notna()] if "an_ex_raw" in self.cs else None
+        q["rank"] = float((uni.an_ex_raw < q["raw"]["ex20"]).mean()) if uni is not None and len(uni) else None
+        q["avoid_strength"] = row.get("avoid_strength")
+        return q
 
     def _similar(self, row: pd.Series, c: int, k: int = 6) -> list[dict]:
         case = self.assets["cases"][c]
@@ -281,7 +308,7 @@ class Service:
         buy = uni[uni.grade == "매수"].sort_values("rank_", ascending=False)
         per = capital / max_pos
         items = [{"code": r.code, "name": r["name"], "close": r.close, "group": self.prod.names[int(r.cluster)],
-                  "rank": r.rank_, "match_conf": r.match_conf, "amount": per,
+                  "rank": r.rank_, **self._rank_pos(r.score), "match_conf": r.match_conf, "amount": per,
                   "group_ret20": self.assets["hstats"][int(r.cluster)][20]["mean"]}
                  for _, r in buy.head(top).iterrows()]
         avoid = uni[uni.grade == "회피"].sort_values("rank_").head(10)
@@ -289,6 +316,10 @@ class Service:
                     "avoid_examples": [{"code": r.code, "name": r["name"], "group": self.prod.names[int(r.cluster)], "rank": r.rank_}
                                        for _, r in avoid.iterrows()],
                     "group_mix": buy.cluster.map(self.prod.names).value_counts().to_dict()})
+
+    def tracking(self) -> dict:
+        from core import tracking
+        return _py(tracking.summary())
 
     def market(self) -> dict:
         c = index_timing.load_kospi()

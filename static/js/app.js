@@ -38,6 +38,7 @@ function show(v) {
   document.querySelectorAll(".view").forEach((s) => (s.hidden = s.id !== `view-${v}`));
   if (["analyze", "groups", "backtest", "fund"].includes(v)) setHeader(lastAnalysis);
   if (v === "recs") loadRecs();
+  if (v === "track") loadTrack();
   if (v === "groups") loadGroups();
   if (v === "backtest") loadBacktest();
   if (v === "fund") loadFund();
@@ -54,10 +55,25 @@ async function loadStatus() {
   try {
     const s = await api("/api/status"); const g = s.grades || {};
     $("#status").innerHTML = `기준일 <b>${s.asof}</b> 종가<br>유니버스 ${s.n_universe}종목 · 매수 ${g["매수"] || 0} / 중립 ${g["중립"] || 0} / 회피 ${g["회피"] || 0}<br>` +
-      `시장 레짐: ${s.regime || "-"}<br>모델 학습 ~${s.model_trained_until}` + (s.update?.running ? `<br>⏳ 데이터 갱신 중` : "");
+      `시장 레짐: ${s.regime || "-"}<br>모델 학습 ~${s.model_trained_until}`;
+    const u = s.update || {}, rt = s.retrain || {}, b = $("#refresh-side");
+    b.disabled = !!(u.running || rt.running); b.textContent = u.running ? "⏳ 갱신 중…" : rt.running ? "⏳ 재학습 중…" : "↻ 데이터 갱신";
+    $("#refresh-info").innerHTML = u.running ? `${u.started?.slice(11, 16)} 시작 · 약 30~40분`
+      : rt.running ? `${rt.step || "재학습"} · 끝나면 새 모델로 교체`
+      : u.finished ? `마지막 갱신 ${u.finished.replace("T", " ").slice(5, 16)} · ${u.ok ? "성공" : '<span class="t-avoid">실패</span>'}` : "장 마감 후 하루 1번 · 성과 기록 포함";
+    if (u.running !== loadStatus._running && loadStatus._running) { if (view === "track") loadTrack(); }
+    loadStatus._running = u.running;
   } catch (e) { $("#status").textContent = "서버 연결 실패"; }
 }
 setInterval(loadStatus, 60000);
+async function startRefresh() {
+  const n = new Date(), wd = n.getDay(), hm = n.getHours() * 60 + n.getMinutes();
+  if (wd >= 1 && wd <= 5 && hm >= 8 * 60 && hm < 15 * 60 + 40 &&
+      !confirm("지금은 장중(15:40 이전)입니다.\n오늘 시세가 종가로 확정되지 않아 성과 기록은 저장되지 않고, 등급도 장중 가격 기준이 됩니다.\n16시 이후 갱신을 권장합니다. 그래도 진행할까요?")) return;
+  if (!confirm("데이터 갱신을 시작할까요?\n시세 수집 → 등급 계산 → 성과 기록 저장 (약 30~40분, 그동안 앱은 계속 사용 가능)")) return;
+  const r = await api("/api/refresh", { method: "POST" }); alert(r.message); loadStatus();
+}
+$("#refresh-side").addEventListener("click", startRefresh);
 
 // ---------------------------------------------------------------- 검색
 let sugIdx = -1, sugItems = [];
@@ -84,6 +100,9 @@ function pick(s) { $("#q").value = s.name; $("#suggest").hidden = true; open(s.c
 function open(code) { current = code; show("analyze"); analyze(code); }
 function debounce(f, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; }
 
+// 그룹 매칭 확신도 → 신뢰 상(≥30%)·중(10~30%)·하(<10%). 그룹 통계를 이 종목에 적용해도 되는 정도 (수익 예측 아님)
+const confLvl = (c) => c >= .3 ? ["상", "g-buy"] : c >= .1 ? ["중", "g-neutral"] : ["하", "g-avoid"];
+
 // ---------------------------------------------------------------- 종목 분석
 async function analyze(code) {
   if (!code) return;
@@ -98,9 +117,9 @@ async function analyze(code) {
   $("#c-group").innerHTML = `<div class="hero">G${g.id} · ${g.name}</div>` +
     `<div class="kv"><span>확신도</span><span>${pct0(g.conf)}</span></div><div class="bar"><i style="width:${Math.max(3, g.conf * 100)}%"></i></div>` +
     kv([["그룹 성격", `<span class="pill g-${CLASS[g.class]}">${g.class}</span>`], ["2위 그룹", g.second],
-        ["모델 순위", topPct(g.rank)], ["시장 레짐", d.regime.state ? (d.regime.state.startsWith("ON") ? "상승장 (KOSPI 추세 ON)" : "약세장 (KOSPI 추세 OFF)") : "-"]]);
+        ["모델 순위", g.rank_pos ? `${g.n_uni.toLocaleString()}종목 중 <b>${g.rank_pos}위</b> <span class="mute small">(${topPct(g.rank)})</span>` : topPct(g.rank)], ["시장 레짐", d.regime.state ? (d.regime.state.startsWith("ON") ? "상승장 (KOSPI 추세 ON)" : "약세장 (KOSPI 추세 OFF)") : "-"]]);
 
-  const gc = GRADE[t.grade], conf = g.conf >= .3 ? "신뢰 상" : g.conf >= .1 ? "신뢰 중" : "신뢰 하";
+  const gc = GRADE[t.grade], conf = `신뢰 ${confLvl(g.conf)[0]}`;
   const label = { "매수": "매수 우호", "중립": "중립 (관망)", "회피": "회피 경고" }[t.grade];
   $("#h-timing").textContent = `타이밍 신호 (${d.hold}일 보유)`;
   $("#c-timing").innerHTML = `<div class="hero t-${gc}">${label} <span class="badge g-${gc}">${conf}</span></div>` + kv([
@@ -135,8 +154,7 @@ async function analyze(code) {
   drawPattern(d.pattern, g);
   $("#h-dist").textContent = `같은 그룹의 과거 ${d.hold}일 수익률 분포 (비용 후)`;
   drawDist("#dist", d.dist, "dist");
-  $("#similar").innerHTML = `<tr><th>종목</th><th>당시 날짜</th><th>이후 20일</th></tr>` +
-    d.similar.map((s) => `<tr><td>${s.name}</td><td>${s.date}</td><td class="${signCls(s.h20)}">${pct(s.h20)}</td></tr>`).join("");
+  drawAnalog(d.analog);
   const I = d.indicators;
   $("#ind").innerHTML = [["RSI(14)", I.rsi14?.toFixed(0)], ["볼린저 %B", I.bb_pctb?.toFixed(2)], ["20일선 대비", pct(I.ma_dist_20)],
     ["60일선 대비", pct(I.ma_dist_60)], ["200일선 대비", pct(I.ma_dist_200)], ["20일 수익률", pct(I.r20)], ["120일 수익률", pct(I.r120)],
@@ -186,17 +204,41 @@ function drawPattern(p, g) {
     { label: "이후 중앙", data: fut("q50"), borderColor: acc, borderDash: [3, 3], borderWidth: 1.8, pointRadius: 0, tension: .3, _future: true });
   const XM = 21 / FX, tick = (v) => v === xs(0) ? "120일 전" : v === 0 ? "오늘 ●" : v === XM ? "+21일" : "";
   charts.pattern = new Chart($("#pattern"), { type: "line", data: { datasets: ds },
-    options: { maintainAspectRatio: false, interaction: { mode: "nearest", intersect: false },
+    options: { maintainAspectRatio: false, interaction: { mode: "nearest", axis: "x", intersect: false },
       plugins: { legend: { position: "bottom", labels: { boxWidth: 12, filter: (it) => !it.text.startsWith("_") } },
         tooltip: { filter: (t) => t.dataset._future && t.raw.d > 0,
-          callbacks: { title: (t) => `오늘 +${t[0].raw.d}일 (과거 G${g.id} 사례)`,
-            label: (t) => { const k = t.raw.d - 1, R = f.ret; return [`중앙 ${pct(R.q50[k])} · 평균 ${pct(R.mean[k])}`, `50% 구간 ${pct(R.q25[k])} ~ ${pct(R.q75[k])}`, `80% 구간 ${pct(R.q10[k])} ~ ${pct(R.q90[k])}`, `상승 비율 ${pct0(R.p_up[k])}`]; } } } },
+          callbacks: { title: (t) => t.length ? `오늘 +${t[0].raw.d}일 (${p.future_src || "과거 사례"})` : "",
+            label: (t) => { if (!t.raw?.d) return ""; const k = t.raw.d - 1, R = f.ret; return [`중앙 ${pct(R.q50[k])} · 평균 ${pct(R.mean[k])}`, `50% 구간 ${pct(R.q25[k])} ~ ${pct(R.q75[k])}`, `80% 구간 ${pct(R.q10[k])} ~ ${pct(R.q90[k])}`, `상승 비율 ${pct0(R.p_up[k])}`]; } } } },
       scales: { x: { type: "linear", min: xs(0), max: f ? XM : 0, afterBuildTicks: (ax) => { ax.ticks = [xs(0), 0, XM].filter((v) => v <= ax.max).map((v) => ({ value: v })); },
                      ticks: { autoSkip: false, maxRotation: 0, callback: tick }, grid: { color: (c) => c.tick?.value === 0 ? "#c9d1de" : "transparent" } },
                 y: { grid: { color: css("--line") } } } } });
   $("#pattern-note").innerHTML = f
-    ? `● 오른쪽 = 같은 그룹 과거 ${f.n.toLocaleString()}건이 <b>실제로</b> 이어간 경로(종가·비용 전). 20일 후 중앙 <b class="${signCls(f.ret.q50[19])}">${pct(f.ret.q50[19])}</b>, 50% 구간 ${pct(f.ret.q25[19])}~${pct(f.ret.q75[19])}, 80% 구간 ${pct(f.ret.q10[19])}~${pct(f.ret.q90[19])}. 예측선이 아니라 과거 분포이며, 음영이 넓을수록 방향이 불확실합니다. (이후 구간은 가로 2배 확대)`
+    ? `● 오른쪽 = ${p.future_src || "같은 그룹 과거 사례"}가 <b>실제로</b> 이어간 경로(종가·비용 전·보정 전 — 확률·기대수익은 '유사 사례 기반 예측' 카드의 보정값을 보세요). 20일 후 중앙 <b class="${signCls(f.ret.q50[19])}">${pct(f.ret.q50[19])}</b>, 50% 구간 ${pct(f.ret.q25[19])}~${pct(f.ret.q75[19])}, 80% 구간 ${pct(f.ret.q10[19])}~${pct(f.ret.q90[19])}. 예측선이 아니라 과거 분포이며, 음영이 넓을수록 방향이 불확실합니다. (이후 구간은 가로 2배 확대)`
     : "";
+}
+function drawAnalog(a) {
+  if (!a) { $("#analog-sum").innerHTML = '<p class="mute small">유사 사례집이 없습니다 (scripts.build_live 실행 필요).</p>'; $("#analog-cases").innerHTML = ""; return; }
+  const c = a.cal || a.raw, R = a.ret;
+  const verdict = a.rank == null ? "" : a.rank < 0.2 ? `<span class="pill g-avoid">하위 ${pct0(Math.max(a.rank, 0.01))}</span>`
+    : a.rank >= 0.8 ? `<span class="pill g-buy">상위 ${pct0(Math.max(1 - a.rank, 0.01))}</span>` : `<span class="pill g-neutral">중간 (상위 ${pct0(1 - a.rank)})</span>`;
+  $("#analog-sum").innerHTML =
+    `<div class="kv"><span>20일 후 상승 확률 (보정)</span><span><b>${pct0(c.p_up20)}</b> <span class="mute small">사례 그대로 ${pct0(a.raw.p_up20)}</span></span></div>
+     <div class="kv"><span>시장 평균 대비 초과수익 (보정)</span><span><b class="${signCls(c.ex20)}">${pct(c.ex20)}</b> <span class="mute small">사례 그대로 ${pct(a.raw.ex20)}</span></span></div>
+     <div class="kv"><span>오늘 유니버스 안 순위</span><span>${verdict}</span></div>
+     <div class="kv"><span>사례 가격 경로 (보정 전·비용 전)</span><span>중앙 <b class="${signCls(R.q50[19])}">${pct(R.q50[19])}</b> · 50% ${pct(R.q25[19], 0)}~${pct(R.q75[19], 0)} · 80% ${pct(R.q10[19], 0)}~${pct(R.q90[19], 0)}</span></div>
+     <div class="kv"><span>사례 구성</span><span>${a.k}개 · ${a.n_codes}종목 · ${a.year_span[0]}~${a.year_span[1]}년</span></div>
+     <p class="small mute" style="margin:8px 0 0">모양(120일)과 상황(수익률·이평 거리·변동성·거래량 등 18개)이 가장 비슷했던 과거 ${a.k}개 사례가 이후 실제로 어땠는지입니다.
+     '보정'은 2019~2026 실전 검증에서 이 숫자가 실제로 얼마나 맞았는지로 고친 값입니다(사례 그대로의 숫자는 극단에서 과장됨).
+     검증상 <b>하위 판별(약할 종목 거르기)은 잘 맞고, 상위는 효과가 작아</b> 매수 등급은 바꾸지 않고 참고·회피 강도로만 씁니다.</p>`;
+  $("#h-cases").textContent = `가장 비슷했던 과거 사례 ${a.cases.length}개 — 회색 = 당시까지 120일, 색 선 = 그 후 실제 21일 (빨강 상승·파랑 하락)`;
+  $("#analog-cases").innerHTML = a.cases.map((x) => {
+    const last = x.shape[x.shape.length - 1], fut = x.fz.map((v) => last + v);
+    const sc = scaleOf([x.shape, fut]), y = yOf(sc), col = x.h20 >= 0 ? css("--up") : css("--down");
+    const pts = [[XT, last], ...fut.map((v, k) => [XT + ((k + 1) / FWD) * (XE - XT), v])].map(([px, v]) => `${px},${y(v)}`).join(" ");
+    return `<div class="case"><div class="row"><b style="color:var(--text)">${x.name}</b><span>${x.date}</span></div>
+      ${spark(`${svgLine(x.shape, "#9aa5b8", "", sc, 1.6, true)}<polyline fill="none" stroke="${col}" stroke-width="2.2" vector-effect="non-scaling-stroke" points="${pts}"/>`)}
+      <div class="row"><span>이후 20일 (비용 후)</span><b class="${signCls(x.h20)}">${pct(x.h20)}</b></div></div>`;
+  }).join("");
 }
 function drawDist(sel, d, key) {
   charts[key]?.destroy();
@@ -218,7 +260,7 @@ const svgLine = (arr, color, dash = "", sc = null, width = 2.2, endDot = false) 
   const y = yOf(sc || scaleOf([arr]));
   const pts = arr.map((v, i) => `${(i / (arr.length - 1)) * XT},${y(v)}`).join(" ");
   const dot = endDot ? `<circle cx="${XT}" cy="${y(arr[arr.length - 1])}" r="4" fill="${color}"/>` : "";
-  return `<polyline fill="none" stroke="${color}" stroke-width="${width}" ${dash ? `stroke-dasharray="${dash}"` : ""} points="${pts}"/>${dot}`;
+  return `<polyline fill="none" stroke="${color}" stroke-width="${width}" vector-effect="non-scaling-stroke" ${dash ? `stroke-dasharray="${dash}"` : ""} points="${pts}"/>${dot}`;
 };
 // 오늘 이후: anchor(오늘 값)에서 그룹 과거 경로 분위수(z 단위)를 이어 그림. 음영 진함=50% 구간, 옅음=80% 구간, 점선=중앙
 const futPts = (f, q, a) => [[XT, a], ...f.z[q].map((v, k) => [XT + ((k + 1) / FWD) * (XE - XT), a + v])];
@@ -228,39 +270,41 @@ const svgFuture = (f, a, sc, color) => {
   const y = yOf(sc), P = (pts) => pts.map(([x, v]) => `${x},${y(v)}`).join(" ");
   const band = (lo, hi, op) => `<polygon fill="${color}" fill-opacity="${op}" stroke="none" points="${P([...futPts(f, lo, a), ...futPts(f, hi, a).reverse()])}"/>`;
   return band("q10", "q90", 0.10) + band("q25", "q75", 0.20) +
-    `<polyline fill="none" stroke="${color}" stroke-width="1.8" stroke-dasharray="3 3" points="${P(futPts(f, "q50", a))}"/>`;
+    `<polyline fill="none" stroke="${color}" stroke-width="1.8" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" points="${P(futPts(f, "q50", a))}"/>`;
 };
-const svgAxis = () => `<line x1="${XT}" x2="${XT}" y1="0" y2="${PH - 10}" stroke="#c9d1de" stroke-dasharray="2 3"/>` +
-  `<text x="0" y="${PH - 1}" font-size="9" fill="#9aa5b8">120일 전</text>` +
-  `<text x="${XT}" y="${PH - 1}" font-size="9" fill="#5b46e5" text-anchor="middle">오늘</text>` +
-  `<text x="${PW}" y="${PH - 1}" font-size="9" fill="#9aa5b8" text-anchor="end">+20일</text>`;
-const futText = (f) => f ? `20일 후 중앙 <b class="${signCls(f.ret.q50[19])}">${pct(f.ret.q50[19])}</b> · 50% 구간 ${pct(f.ret.q25[19], 0)}~${pct(f.ret.q75[19], 0)}` : "";
+// 축 글자는 SVG 밖(HTML)에 둬야 가로로 늘어나 찌그러지지 않음
+const svgAxis = () => `<line x1="${XT}" x2="${XT}" y1="0" y2="${PH}" stroke="#c9d1de" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>`;
+const spark = (inner) => `<div class="spark"><svg viewBox="0 0 ${PW} ${PH}" preserveAspectRatio="none">${inner}${svgAxis()}</svg>
+  <div class="pax"><span>120일 전</span><span class="t" style="left:${(XT / PW) * 100}%">오늘</span><span class="e">+20일</span></div></div>`;
 async function loadGroups(force) {
   if (!groupCache || force || groupCache.hold !== params().hold) groupCache = await api(`/api/groups?hold=${params().hold}`);
   const G = groupCache, sims = {};
   (lastAnalysis?.similarity || []).forEach((s) => (sims[s.id] = s.sim));
   const myG = lastAnalysis?.group?.id;
   const mine = lastAnalysis?.pattern?.mine;
-  $("#g-intro").innerHTML = `학습된 패턴 유형 <b>${G.groups.length}개</b> — 최근 120일 차트 모양·추세·변동성·거래량으로 묶었습니다. ` +
-    `모든 그래프는 <b>왼쪽=120일 전, ●=오늘, 오른쪽 음영=오늘 이후 20일</b>(과거 같은 그룹 사례가 실제로 움직인 범위: 진한 음영 50%, 옅은 음영 80%, 점선 중앙)입니다.${G.hold}일 보유 시 과거 평균이 높은 순서. ` +
-    (lastAnalysis ? `<span style="color:var(--acc)">━ ${lastAnalysis.name}</span>의 현재 모양을 모든 패턴(회색 점선 ┅ 그룹 대표)에 겹쳐 보여드립니다.`
-                  : "종목을 분석하면 내 종목 모양이 모든 패턴에 겹쳐 표시됩니다.") + ` 카드를 클릭하면 대표 종목을 볼 수 있습니다.`;
+  $("#g-intro").innerHTML = `<div class="legend">
+      <span>패턴 <b>${G.groups.length}개</b> · ${G.hold}일 평균 높은 순</span>
+      ${lastAnalysis ? `<span><i class="lg me"></i>${lastAnalysis.name}</span>` : ""}
+      <span><i class="lg grp"></i>그룹 대표 모양</span>
+      <span><i class="lg band"></i>오늘 이후 과거 사례 범위</span>
+      <span class="mute">카드를 누르면 대표 종목</span></div>`;
   $("#g-grid").innerHTML = G.groups.map((g) => {
-    const s = g.stats, me = g.id === myG;
+    const s = g.stats, me = g.id === myG, sim = sims[g.id];
     const base = mine || g.shape, anchor = base[base.length - 1];
     const sc = scaleOf([g.shape, mine || [], futVals(g.future, anchor)]);
     const lines = svgFuture(g.future, anchor, sc, css("--acc")) + (mine
-      ? svgLine(g.shape, "#9aa5b8", "5 4", sc, 2) + svgLine(mine, css("--acc"), "", sc, me ? 2.6 : 1.6, true)
+      ? svgLine(g.shape, "#9aa5b8", "5 4", sc, 2) + svgLine(mine, css("--acc"), "", sc, me ? 2.6 : 1.8, true)
       : svgLine(g.shape, css("--acc"), "", sc, 2.2, true));
     return `<div class="card c4 gcard ${me ? "me" : ""} ${g.id === selGroup ? "sel" : ""}" data-g="${g.id}">
-      <h3>G${g.id} · ${g.name} <span class="pill g-${CLASS[g.class]}" style="float:right">${g.class}</span></h3>
-      <svg viewBox="0 0 ${PW} ${PH}" preserveAspectRatio="none">${lines}${svgAxis()}</svg>
-      <div class="row"><span>${G.hold}일 평균 <b class="${signCls(s.mean)}">${pct(s.mean)}</b></span><span>상승확률 <b>${pct0(s.p_up)}</b></span><span>표본 <b>${s.n.toLocaleString()}</b></span></div>
-      <div class="row"><span>오늘 이후 평균 5일 <b class="${signCls(g.fwd[5])}">${pct(g.fwd[5])}</b> · 10일 <b class="${signCls(g.fwd[10])}">${pct(g.fwd[10])}</b> · 20일 <b class="${signCls(g.fwd[20])}">${pct(g.fwd[20])}</b></span></div>
-      ${g.future ? `<div class="row"><span>경로(비용 전) ${futText(g.future)}</span></div>` : ""}
-      <div class="row"><span>오늘 소속 <b>${g.today_n}종목</b> (${pct0(g.today_share)})</span>${sims[g.id] != null ? `<span>내 종목 유사도 <b>${pct0(sims[g.id])}</b></span>` : ""}</div>
-      ${sims[g.id] != null ? `<div class="bar"><i style="width:${sims[g.id] * 100}%"></i></div>` : ""}
-      <div class="mute small">대표: ${g.representatives.slice(0, 3).map((x) => x.name).join(", ") || "-"} ▸</div>
+      <div class="gc-head"><span class="gc-id">G${g.id}</span><span class="gc-name">${g.name}</span><span class="pill g-${CLASS[g.class]}">${g.class}</span></div>
+      ${spark(lines)}
+      <div class="gc-stats">
+        <div><small>${G.hold}일 평균</small><b class="${signCls(s.mean)}">${pct(s.mean)}</b></div>
+        <div><small>상승확률</small><b>${pct0(s.p_up)}</b></div>
+        <div><small>오늘 소속</small><b>${g.today_n}<em>종목</em></b></div>
+      </div>
+      ${sim != null ? `<div class="gc-sim"><small>${me ? "내 종목 그룹" : "내 종목 유사도"}</small><div class="bar"><i style="width:${sim * 100}%"></i></div><b>${pct0(sim)}</b></div>` : ""}
+      <div class="gc-rep">${g.representatives.slice(0, 3).map((x) => x.name).join(" · ") || "-"}</div>
     </div>`;
   }).join("");
   $("#g-grid").querySelectorAll("[data-g]").forEach((el) => el.addEventListener("click", () => {
@@ -272,13 +316,17 @@ async function loadGroups(force) {
   const repCards = sg.representatives.map((x) => {
     const base = x.shape || sg.shape, anchor = base[base.length - 1];
     const sc = scaleOf([sg.shape, x.shape || [], futVals(sg.future, anchor)]);
-    return `<div class="card c3 rep" data-code="${x.code}"><h3>${x.name} <span class="pill g-${GRADE[x.grade]}" style="float:right">${x.grade}</span></h3>
-      <svg viewBox="0 0 ${PW} ${PH}" preserveAspectRatio="none">${svgFuture(sg.future, anchor, sc, css("--acc"))}${svgLine(sg.shape, "#9aa5b8", "5 4", sc, 1.6)}${x.shape ? svgLine(x.shape, css("--acc"), "", sc, 2, true) : ""}${svgAxis()}</svg>
-      <div class="row"><span>${won(x.close)} <span class="${signCls(x.change)}">${pct(x.change, 2)}</span></span><span>확신도 <b>${pct0(x.conf)}</b></span></div></div>`;
+    return `<div class="card c3 rep" data-code="${x.code}">
+      <div class="gc-head"><span class="gc-name">${x.name}</span><span class="pill g-${GRADE[x.grade]}">${x.grade}</span></div>
+      ${spark(svgFuture(sg.future, anchor, sc, css("--acc")) + svgLine(sg.shape, "#9aa5b8", "5 4", sc, 1.6) + (x.shape ? svgLine(x.shape, css("--acc"), "", sc, 2, true) : ""))}
+      <div class="row"><span>${won(x.close)}원 <span class="${signCls(x.change)}">${pct(x.change, 2)}</span></span><span>확신도 <b>${pct0(x.conf)}</b></span></div></div>`;
   }).join("");
-  $("#g-detail").innerHTML = `<div class="card c12"><h3>G${sg.id} · ${sg.name} — 오늘 대표 종목 (그룹 모양에 가장 가까운 순, 클릭하면 분석)</h3>
-      <p class="small mute">오늘 이 그룹 ${sg.today_n}종목 = 매수 ${gr["매수"] || 0} · 중립 ${gr["중립"] || 0} · 회피 ${gr["회피"] || 0}. 회색 점선 = 그룹 대표 모양, 보라색 = 각 종목의 최근 120일(● 오늘), ● 오른쪽 음영 = 과거 이 그룹 ${sg.future ? sg.future.n.toLocaleString() + "건" : ""}에서 실제로 이어진 20일 경로(진한 음영 50%, 옅은 음영 80% 구간, 점선 중앙값). 예측이 아니라 과거 분포입니다.
-      과거에 이 모양 이후 평균: 5일 ${pct(sg.fwd[5])}, 10일 ${pct(sg.fwd[10])}, 20일 ${pct(sg.fwd[20])} (중앙 ${pct(sg.fwd_med[20])}).</p></div>
+  $("#g-detail").innerHTML = `<div class="card c12"><div class="gc-head"><span class="gc-id">G${sg.id}</span><span class="gc-name">${sg.name} — 오늘 대표 종목</span><span class="mute small">그룹 모양에 가까운 순 · 누르면 분석</span></div>
+      <div class="detail-kv">
+        <div><small>오늘 소속</small><b>${sg.today_n}종목</b><span class="mute small">매수 ${gr["매수"] || 0} · 중립 ${gr["중립"] || 0} · 회피 ${gr["회피"] || 0}</span></div>
+        <div><small>과거 이후 평균 5 / 10 / 20일</small><b><span class="${signCls(sg.fwd[5])}">${pct(sg.fwd[5])}</span> / <span class="${signCls(sg.fwd[10])}">${pct(sg.fwd[10])}</span> / <span class="${signCls(sg.fwd[20])}">${pct(sg.fwd[20])}</span></b><span class="mute small">비용 후 · 표본 ${sg.stats.n.toLocaleString()}</span></div>
+        ${sg.future ? `<div><small>20일 후 범위 (사례 50%)</small><b>${pct(sg.future.ret.q25[19], 0)} ~ ${pct(sg.future.ret.q75[19], 0)}</b><span class="mute small">중앙 ${pct(sg.future.ret.q50[19])} · 비용 전</span></div>` : ""}
+      </div></div>
     ${repCards || '<div class="card c12">오늘 이 그룹에 속한 종목이 없습니다.</div>'}
     <div class="card c6"><h3>G${sg.id} ${G.hold}일 수익률 분포 (비용 후)</h3><div class="cbox s"><canvas id="g-dist"></canvas></div></div>
     <div class="card c6"><h3>G${sg.id} 연도별 20일 평균 · 보유 중 최대 하락/상승(중앙) ${pct(sg.mae)} / ${pct(sg.mfe)}</h3><div class="cbox s"><canvas id="g-year"></canvas></div></div>`;
@@ -302,9 +350,19 @@ async function loadRecs() {
   html += `<div class="card c3"><h3>매수 등급 비중</h3><div class="stat">${pct0(s.buy_share)}</div><span class="mute small">평소 ${pct0(s.normal_buy_share)}</span></div>`;
   if (s.concentration) html += `<div class="card c12" style="border-color:var(--avoid);background:var(--avoid-bg)">⚠️ <b>집중 경고</b>: 오늘은 매수 등급이 평소보다 많습니다. 시장 급락 후 반등 기대가 겹친 신호일 수 있어, 여러 종목을 한꺼번에 사면 시장 방향 한쪽에 몰립니다. 분할·분산하세요.</div>`;
   $("#r-summary").innerHTML = html;
-  $("#r-buy").innerHTML = `<tr><th>종목</th><th>종가</th><th>그룹</th><th>모델 순위</th><th>그룹 20일 평균</th><th>종목당 금액</th></tr>` +
-    r.buy.map((b) => `<tr data-code="${b.code}"><td>${b.name}</td><td>${won(b.close)}</td><td>${b.group}</td><td>${topPct(b.rank)}</td><td class="${signCls(b.group_ret20)}">${pct(b.group_ret20)}</td><td>${won(b.amount)}</td></tr>`).join("") +
-    `<tr><td colspan="6" class="mute small">권장 보유 ${r.hold_days}거래일 · 매수 등급 총 ${r.n_buy}종목 중 상위 ${r.buy.length}개 · 그룹 구성 ${Object.entries(r.group_mix).map(([k, v]) => `${k} ${v}`).join(", ")}</td></tr>`;
+  // 모든 행에 같은 값(그룹·그룹 평균·종목당 금액)은 아래 줄로 모으고, 종목마다 다른 신뢰도를 보여 준다
+  const groups = [...new Set(r.buy.map((b) => b.group))], oneGroup = groups.length === 1;
+  const rankCell = (b) => b.rank_pos ? `<b>${b.rank_pos}위</b> <span class="mute small">/ ${b.n_uni}</span>` : topPct(b.rank);
+  const confCell = (b) => { const [l, c] = confLvl(b.match_conf); return `<span class="pill ${c}">${l}</span> <span class="mute small">${pct0(b.match_conf)}</span>`; };
+  const ncol = oneGroup ? 4 : 5;
+  $("#r-buy").innerHTML = `<tr><th>종목</th><th>종가</th>${oneGroup ? "" : "<th>그룹 (20일 평균)</th>"}<th>모델 순위</th><th title="매칭 그룹과 닮은 정도: 상 ≥30% · 중 10~30% · 하 <10%">신뢰</th></tr>` +
+    r.buy.map((b) => `<tr data-code="${b.code}"><td>${b.name}</td><td>${won(b.close)}</td>` +
+      (oneGroup ? "" : `<td>${b.group} <span class="${signCls(b.group_ret20)} small">${pct(b.group_ret20)}</span></td>`) +
+      `<td>${rankCell(b)}</td><td>${confCell(b)}</td></tr>`).join("") +
+    `<tr><td colspan="${ncol}" class="mute small">` +
+      (oneGroup && r.buy.length ? `그룹 <b>${groups[0]}</b> (과거 20일 평균 <span class="${signCls(r.buy[0].group_ret20)}">${pct(r.buy[0].group_ret20)}</span>) · ` : "") +
+      `종목당 ${won(r.buy[0]?.amount || 0)}원 · 권장 보유 ${r.hold_days}거래일 · 매수 등급 총 ${r.n_buy}종목 중 상위 ${r.buy.length}개 · 그룹 구성 ${Object.entries(r.group_mix).map(([k, v]) => `${k} ${v}`).join(", ")}<br>` +
+      `신뢰 = 매칭 그룹과 닮은 정도(상 ≥30% · 중 10~30% · 하 <10%). 그룹 통계를 그 종목에 적용해도 되는 정도이며 수익 예측은 아닙니다.</td></tr>`;
   $("#r-avoid").innerHTML = `<tr><th>종목</th><th>그룹</th></tr>` + r.avoid_examples.map((a) => `<tr data-code="${a.code}"><td>${a.name}</td><td>${a.group}</td></tr>`).join("");
   loadMarket();
 }
@@ -317,6 +375,43 @@ async function loadMarket() {
   const el = $("#mk-chart"); el.innerHTML = ""; if (!window.LightweightCharts) return;
   const ch = LightweightCharts.createChart(el, { autoSize: true, layout: { background: { color: "#ffffff" }, textColor: css("--mute") }, grid: { vertLines: { color: css("--line") }, horzLines: { color: css("--line") } } });
   ch.addLineSeries({ color: css("--acc"), lineWidth: 2 }).setData(m.series); ch.timeScale().fitContent();
+}
+
+// ---------------------------------------------------------------- 성과 기록 (전진 검증)
+async function loadTrack() {
+  const s = await api("/api/tracking");
+  $("#t-name").textContent = "성과 기록"; ["#t-code", "#t-close", "#t-chg"].forEach((x) => ($(x).textContent = ""));
+  if (!s.n_days) { $("#t-date").textContent = ""; $("#t-body").innerHTML = `<div class="card c12">아직 기록이 없습니다. 장 마감 후 '데이터 갱신'을 실행하면 그날 등급과 추천이 저장됩니다.</div>`; return; }
+  $("#t-date").textContent = `${s.first} 부터 ${s.n_days}일 기록 · 마지막 ${s.last}`;
+  const C = s.criteria, B = s.by_grade;
+  const mark = (ok) => ok == null ? '<span class="pill g-neutral">대기</span>' : ok ? '<span class="pill g-buy">충족</span>' : '<span class="pill g-avoid">미달</span>';
+  const target = { "기간": "", "매수 등급 초과수익": `≥ ${pct(C.buy_excess)}p`, "회피 등급 초과수익": "< 0", "주 단위 매수>회피": `≥ ${pct0(C.weekly_share)}`, "추천 5종목 초과수익": "> 0" };
+  const val = (k, v) => v == null ? "-" : typeof v === "string" ? v : k.startsWith("주 단위") ? pct0(v) : `<b class="${signCls(v)}">${pct(v)}p</b>`;
+  const verdict = s.pass ? '<span class="pill g-buy">기준 통과 — 모의투자 자동매매 검토 가능</span>'
+    : s.ready ? '<span class="pill g-avoid">기간은 찼지만 기준 미달 — 자동매매 보류</span>' : '<span class="pill g-neutral">기록 중 — 판단하기엔 아직 이릅니다</span>';
+  const row = (g, lab) => { const x = B[g]; if (!x) return ""; return `<tr><td>${lab}</td><td>${x.n_days}</td>` +
+    [5, 10, 20].map((h) => x[`mean${h}`] == null ? `<td class="mute">진행 중</td>` : `<td class="${signCls(x[`mean${h}`])}">${pct(x[`mean${h}`])}</td>`).join("") +
+    `<td>${x.ex20 == null ? "-" : `<b class="${signCls(x.ex20)}">${pct(x.ex20)}p</b>`}</td><td>${x.pup20 == null ? "-" : pct0(x.pup20)}</td></tr>`; };
+  const status = (r) => r.ret20 != null ? "완료" : r.days == null ? "진입 대기" : `${r.days}일째`;
+  const now = (r) => r.entry && r.last_close ? r.last_close / r.entry - 1 : null;
+  $("#t-body").innerHTML = `
+    <div class="card c12"><h3>자동매매 전환 기준 (2026-11-27 사전 등록 · 결과를 보고 바꾸지 않음)</h3>
+      <div style="margin-bottom:8px">${verdict}</div>
+      <table><tr><th>항목</th><th>현재</th><th>목표</th><th>판정</th></tr>
+      ${Object.keys(target).filter((k) => s.check[k]).map((k) => [k, s.check[k]]).map(([k, c]) => `<tr><td>${k}</td><td>${val(k, c.value)}</td><td>${target[k]}</td><td>${mark(k === "기간" ? (c.ok ? true : null) : c.ok)}</td></tr>`).join("")}</table>
+      <p class="small mute" style="margin:8px 0 0">초과수익 = 같은 날 유니버스 전체 평균 대비. 수익 = 신호 다음날 시가 매수 → 5/10/20거래일 뒤 종가, 매매비용 0.43% 차감 (백테스트와 같은 방식). 검증값: 매수 약 +1.8%p, 회피 약 −1.4%p.</p></div>
+    <div class="card c12"><h3>등급별 실전 성과 (날짜별 평균의 평균)</h3>
+      <table><tr><th>구분</th><th>기록일</th><th>5일</th><th>10일</th><th>20일</th><th>20일 유니버스 대비</th><th>20일 이익 비율</th></tr>
+      ${row("추천5", "⭐ 추천 5종목")}${row("매수", '<span class="pill g-buy">매수</span>')}${row("중립", '<span class="pill g-neutral">중립</span>')}${row("회피", '<span class="pill g-avoid">회피</span>')}${row("전체", "유니버스 전체")}</table></div>
+    <div class="card c12"><h3>추천 종목 기록 (최근 순, 클릭하면 분석)</h3>
+      <table class="click"><tr><th>기록일</th><th>순위</th><th>종목</th><th>그룹</th><th>기록일 종가</th><th>진입가(다음날 시가)</th><th>상태</th><th>현재까지</th><th>5일</th><th>10일</th><th>20일</th></tr>
+      ${s.recs.map((r) => `<tr data-code="${r.code}"><td>${r.asof}</td><td>${r.rank}</td><td>${r.name}</td><td class="small">${r.group || ""}</td><td>${won(r.close)}</td><td>${r.entry ? won(r.entry) : "-"}</td><td>${status(r)}</td>
+        <td class="${signCls(now(r))}">${now(r) == null ? "-" : pct(now(r))}</td>${[5, 10, 20].map((h) => `<td class="${signCls(r[`ret${h}`])}">${r[`ret${h}`] == null ? "-" : pct(r[`ret${h}`])}</td>`).join("")}</tr>`).join("")}</table>
+      <p class="small mute" style="margin:8px 0 0">'현재까지'는 비용 전 진입가 대비, 5/10/20일은 비용 후 확정 수익입니다.</p></div>
+    <div class="card c12"><h3>기록일별 등급 수</h3>
+      <table><tr><th>기록일</th><th>매수</th><th>중립</th><th>회피</th><th>모델 학습 기준</th></tr>
+      ${s.daily.slice().reverse().map((x) => `<tr><td>${x.asof}</td><td>${x["매수"] || 0}</td><td>${x["중립"] || 0}</td><td>${x["회피"] || 0}</td><td class="mute">~${x.model_until || "-"}</td></tr>`).join("")}</table></div>`;
+  $("#t-body").querySelectorAll("tr[data-code]").forEach((el) => el.addEventListener("click", () => open(el.dataset.code)));
 }
 
 // ---------------------------------------------------------------- 백테스트
@@ -357,13 +452,68 @@ async function loadModel() {
   $("#m-body").innerHTML = `
     <div class="card c6"><h3>운영 모델</h3>${kv([["학습 데이터", `~${m.trained_until} (${m.n_train.toLocaleString()} 표본)`], ["패턴 그룹 수", `${m.k}개 (PCA ${m.pca_dims}차원)`], ["회피 그룹", m.avoid.join(", ")], ["기대값+ 그룹", m.good.join(", ")], ["검증 보유기간", `${m.hold_days}거래일`]])}</div>
     <div class="card c6"><h3>등급 규칙</h3>${kv(Object.entries(m.rules))}</div>
-    <div class="card c12"><h3>데이터 갱신</h3><p class="small">시세 증분 수집 → KOSPI → 최신 등급·그룹 자산을 다시 계산합니다 (약 30~40분, 백그라운드). 모델 재학습은 월 1회 <code>scripts/train_production.py</code>.</p>
-      <button id="refresh" class="ghost" ${s.update?.running ? "disabled" : ""}>${s.update?.running ? "⏳ 갱신 중…" : "데이터 갱신 시작"}</button>
-      ${s.update?.finished ? `<p class="small mute">마지막 갱신: ${s.update.finished} · ${s.update.ok ? "성공" : "실패"}</p>` : ""}</div>`;
-  $("#refresh")?.addEventListener("click", async () => {
-    if (!confirm("데이터 갱신을 시작할까요? (약 30~40분)")) return;
-    const r = await api("/api/refresh", { method: "POST" }); alert(r.message); loadModel(); loadStatus();
-  });
+    <div class="card c12" id="rt-card"><h3>월간 재학습</h3><div id="rt-body" class="mute small">불러오는 중…</div></div>`;
+  loadRetrain();
 }
+
+// ---------------------------------------------------------------- 월간 재학습
+const RT_STEPS = ["0. 백업", "1. 시세 수집", "2. 학습 데이터 재생성", "3. 청산 그리드 재계산", "4. 운영 모델 재학습", "5. 오늘 등급·자산·사례집"];
+let rtTimer = null;
+const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const dt = (t) => (t || "").replace("T", " ").slice(0, 16);
+async function loadRetrain() {
+  if (view !== "model") { clearInterval(rtTimer); rtTimer = null; return; }
+  let r; try { r = await api("/api/retrain"); } catch (e) { return; }
+  const box = $("#rt-body"); if (!box) return;
+  const last = r.last, bk = r.backups || [];
+  const daysAgo = last?.ok ? Math.floor((Date.now() - new Date(last.finished)) / 864e5) : null;
+  let h = `<p class="small">새 시세로 패턴 그룹·등급 모델·유사 사례집을 다시 만듭니다. <b>월 1회</b>(월말 장 마감 후) 권장 · 약 1~1.5시간.<br>
+    시작 전에 자동 백업하고, 실패하면 자동으로 이전 모델로 복구합니다. 진행 중에도 앱은 <b>기존 모델</b>로 계속 쓸 수 있고, 끝나면 한 번에 교체됩니다.</p>`;
+  if (r.running) {
+    const i = Math.max(RT_STEPS.findIndex((x) => r.step && x.startsWith(r.step.slice(0, 2))), 0);
+    h += `<div class="rt-steps">${RT_STEPS.map((x, j) => `<span class="${j < i ? "done" : j === i ? "now" : ""}">${j < i ? "✓ " : j === i ? "⏳ " : ""}${x.slice(3)}</span>`).join("")}</div>
+      <p class="small">${r.step === "되돌리는 중" ? "이전 모델로 되돌리는 중…" : `${dt(r.started).slice(11)} 시작 · 현재 <b>${esc(r.step || "-")}</b>${r.skip_collect ? " (시세 수집 생략)" : ""}`}</p>
+      <pre class="rt-log">${esc((r.tail || []).slice(-12).join("\n"))}</pre>`;
+  } else {
+    h += `<div class="rt-actions">
+        <button class="primary rt-go" id="rt-go"${r.update_running ? " disabled" : ""}>⟳ 재학습 시작</button>
+        <label class="rt-skip"><input type="checkbox" id="rt-skip"> 오늘 시세는 이미 받음 (수집 생략)</label>
+        <button class="ghost" id="rt-back"${bk.length ? "" : " disabled"}>↩ 이전 모델로 되돌리기</button></div>
+      ${r.update_running ? '<p class="small t-avoid">데이터 갱신이 진행 중이라 지금은 시작할 수 없습니다.</p>' : ""}`;
+  }
+  if (last) {
+    const lines = (last.summary || []).filter((x) => /완료|복구|✗|학습 구간|그룹|오류/.test(x)).map((x) => x.replace(/^\[[\d:]+\] /, ""));
+    h += `<div class="rt-last"><b>마지막 재학습</b> ${dt(last.finished)} · ${last.ok ? '<span class="t-buy">성공</span>' : '<span class="t-avoid">실패 → 이전 모델 유지</span>'}
+      ${daysAgo !== null && daysAgo >= 35 ? ` · <span class="t-avoid">${daysAgo}일 지남 — 재학습 권장</span>` : ""}
+      ${lines.length ? `<ul>${lines.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`;
+  }
+  h += `<p class="small mute">백업 ${bk.length ? bk.map((b) => `${b.slice(0, 4)}-${b.slice(4, 6)}-${b.slice(6, 8)} ${b.slice(9, 11)}:${b.slice(11, 13)}`).join(" · ") : "없음"} (최근 3개 보관) · 전체 기록: logs\\retrain.log</p>`;
+  box.innerHTML = h;
+  $("#rt-go")?.addEventListener("click", startRetrain);
+  $("#rt-back")?.addEventListener("click", () => rollbackRetrain(bk[0]));
+  if (r.running && !rtTimer) rtTimer = setInterval(loadRetrain, 5000);
+  if (!r.running && rtTimer) { clearInterval(rtTimer); rtTimer = null; loadStatus(); if (view === "model") loadModel(); }
+}
+async function startRetrain() {
+  const skip = $("#rt-skip")?.checked;
+  const n = new Date(), wd = n.getDay(), hm = n.getHours() * 60 + n.getMinutes();
+  if (!skip && wd >= 1 && wd <= 5 && hm >= 8 * 60 && hm < 15 * 60 + 40 &&
+      !confirm("지금은 장중(15:40 이전)입니다.\n오늘 시세가 종가로 확정되지 않아 오늘 등급이 장중 가격 기준이 되고 성과 기록도 저장되지 않습니다.\n16시 이후를 권장합니다. 그래도 진행할까요?")) return;
+  if (!confirm(`재학습을 시작할까요?\n\n· 약 1~1.5시간 (${skip ? "시세 수집 생략" : "시세 수집 포함"})\n· 시작 전 자동 백업, 실패 시 자동 복구\n· 진행 중에는 데이터 갱신을 할 수 없습니다\n· 화면(브라우저)을 닫아도 재학습은 끝까지 진행되고, 끝나면 앱이 스스로 종료됩니다\n· 실행기(exe)에서 [아니요]로 종료하면 재학습도 중단됩니다`)) return;
+  const r = await api("/api/retrain", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ skip_collect: !!skip }) });
+  alert(r.message); loadStatus(); loadRetrain();
+}
+async function rollbackRetrain(name) {
+  if (!confirm(`가장 최근 백업(${name})으로 모델·등급·사례집을 되돌릴까요?\n재학습 결과가 이상할 때 쓰는 기능입니다. (몇 초 소요)`)) return;
+  const r = await api("/api/retrain/rollback", { method: "POST" });
+  alert(r.message); loadStatus(); loadModel();
+}
+
+// 화면을 닫으면 앱 서버도 꺼지도록 살아 있음 신호를 보냄 (서버 app.py 의 _watchdog)
+const beat = () => fetch("/api/heartbeat", { method: "POST", keepalive: true }).catch(() => {});
+beat();
+setInterval(beat, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) beat(); });
+window.addEventListener("pagehide", () => navigator.sendBeacon("/api/bye"));
 
 loadStatus();

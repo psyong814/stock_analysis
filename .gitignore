@@ -1,7 +1,19 @@
-.venv/
-__pycache__/
-*.pyc
-.env
+# 데이터 및 캐시 파일
 data/
-models/
-logs/
+*.csv
+*.parquet
+*.db
+*.sqlite
+*.sqlite3
+*.pkl
+*.joblib
+*.npy
+*.npz
+
+# 파이썬 / IDE / 환경 파일
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.idea/
+.env

@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 import config
+from core import analog
 from core.data_loader import fetch_listing, load_panel
 from core.features import FEATURES, index_features, shape_vectors, stock_features
 from core.recommend import H20, Production, grade_cross_section
@@ -85,7 +86,10 @@ def build_assets(prod: Production) -> dict:
             "emb": emb[lab], "date": ds.loc[lab, "date"].to_numpy(), "code": ds.loc[lab, "code"].astype(str).to_numpy(),
             "h20": h20[lab].astype("float32"), "shape_idx": np.flatnonzero(lab)}
     assets["shapes"] = shapes.astype("float32")
-    assets["fpath"] = forward_paths(ds, cl)
+    fz, fr = forward_arrays(ds)
+    assets["fpath"] = forward_paths(ds, cl, fz, fr)
+    del ds, shapes
+    analog.build(fz, fr)                          # 유사 사례 사례집 (data/live/analog.joblib)
     assets["backtest"] = build_backtest()
     joblib.dump(assets, ASSETS_PATH)
     return assets
@@ -95,13 +99,12 @@ FWD_DAYS = 21
 PATH_Q = (0.10, 0.25, 0.50, 0.75, 0.90)
 
 
-def forward_paths(ds: pd.DataFrame, cl: np.ndarray, H: int = FWD_DAYS) -> dict:
-    """그룹별 '오늘 이후 H일' 과거 가격 경로 분포 (패턴 그래프 뒤에 이어 그리는 용도).
+def forward_arrays(ds: pd.DataFrame, H: int = FWD_DAYS) -> tuple[np.ndarray, np.ndarray]:
+    """dataset 각 행의 '이후 1~H일' 경로.
 
     z  : log(종가[t+k]/종가[t]) / (최근 120일 로그종가 표준편차) — 패턴 그래프(z-정규화)와 같은 단위.
          그래프에서는 '오늘' 점에 이 값을 더해 이어 그린다.
     ret: 종가[t+k]/종가[t]-1 (비용 전, 종가 기준)
-    각 k=1..H 에 대해 분위수(10/25/50/75/90%)와 평균.
     """
     L = config.SHAPE_LEN
     panel = load_panel(["date", "code", "close"])
@@ -130,6 +133,13 @@ def forward_paths(ds: pd.DataFrame, cl: np.ndarray, H: int = FWD_DAYS) -> dict:
         with np.errstate(divide="ignore", invalid="ignore"):
             z[rows] = np.where(sd[:, None] > 0, dl / sd[:, None], np.nan)
         r[rows] = np.expm1(dl)
+    return z, r
+
+
+def forward_paths(ds: pd.DataFrame, cl: np.ndarray, z: np.ndarray | None = None, r: np.ndarray | None = None) -> dict:
+    """그룹별 '오늘 이후' 과거 가격 경로 분포: k=1..H 별 분위수(10/25/50/75/90%)·평균·상승 비율."""
+    if z is None:
+        z, r = forward_arrays(ds)
     out = {}
     for c in np.unique(cl):
         m = cl == c
@@ -192,9 +202,35 @@ def build_fundamentals(cs: pd.DataFrame):
     f.to_parquet(FUND_PATH, index=False)
 
 
+def annotate_analog(cs: pd.DataFrame) -> pd.DataFrame:
+    """오늘 전 종목에 유사 사례 점수(보정 상승확률·초과수익)와 유니버스 내 순위, 회피 강도를 붙인다.
+
+    P2-f 검증: 유사 사례 예측은 LightGBM 순위보다 약하고(IC 0.065 vs 0.133) 결합해도 개선 없음,
+    매수 등급 안에서 거르면 오히려 악화(3/8년) → 등급은 바꾸지 않는다.
+    단 회피 등급 안에서는 유사 사례 하위 절반 −1.64% vs 상위 절반 −0.46% (8/8년) → '강한/약한 회피' 표시.
+    """
+    if not analog.ANALOG_PATH.exists():
+        return cs
+    lib = joblib.load(analog.ANALOG_PATH)
+    sc = analog.score_many(lib, np.vstack(cs["shape"].to_numpy()), cs[analog.CTX].to_numpy("float64"))
+    cs = cs.drop(columns=[c for c in sc.columns if c in cs], errors="ignore").reset_index(drop=True)
+    cs = pd.concat([cs, sc], axis=1)
+    uni = cs["in_universe"].to_numpy()
+    cs["an_rank"] = np.nan
+    cs.loc[uni, "an_rank"] = cs.loc[uni, "an_ex_raw"].rank(pct=True)
+    cs["avoid_strength"] = np.where(cs.grade != "회피", None,
+                                    np.where(cs["an_rank"].fillna(cs["an_ex_raw"].rank(pct=True)) < 0.5, "강", "약"))
+    cs.to_parquet(CS_PATH, index=False)
+    return cs
+
+
 def build_all():
     prod = Production.load()
     cs = build_cross_section(prod)
     build_assets(prod)
+    cs = annotate_analog(cs)
     build_fundamentals(cs)
+    from core import tracking                     # 추천 성과 실전 기록 (그날 1회 저장 + 결과 갱신)
+    tracking.record(cs, prod.trained_until)
+    tracking.update_outcomes()
     return cs
