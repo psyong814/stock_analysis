@@ -240,4 +240,9 @@ def build_all():
     from core import tracking                     # 추천 성과 실전 기록 (그날 1회 저장 + 결과 갱신)
     tracking.record(cs, prod.trained_until)
     tracking.update_outcomes()
+    try:                                          # 🎯 가상 계좌 A·B 재계산 (core/paper.py)
+        from core import paper
+        paper.run()
+    except Exception as e:  # noqa: BLE001
+        print(f"가상 계좌 계산 실패(다른 기능은 정상): {e}")
     return cs

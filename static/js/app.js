@@ -447,6 +447,7 @@ async function loadTrack() {
   const status = (r) => r.ret20 != null ? "완료" : r.days == null ? "진입 대기" : `${r.days}일째`;
   const now = (r) => r.entry && r.last_close ? r.last_close / r.entry - 1 : null;
   $("#t-body").innerHTML = `
+    ${paperCard(s.paper)}
     <div class="card c12"><h3>자동매매 전환 기준 (2026-11-27 사전 등록 · 결과를 보고 바꾸지 않음)</h3>
       <div style="margin-bottom:8px">${verdict}</div>
       <table><tr><th>항목</th><th>현재</th><th>목표</th><th>판정</th></tr>
@@ -467,6 +468,46 @@ async function loadTrack() {
       <div class="scrollbox" style="max-height:280px"><table><thead><tr><th>기록일</th><th>매수</th><th>중립</th><th>회피</th><th>모델 학습 기준</th></tr></thead><tbody>
       ${s.daily.slice().reverse().map((x) => `<tr><td>${x.asof}</td><td>${x["매수"] || 0}</td><td>${x["중립"] || 0}</td><td>${x["회피"] || 0}</td><td class="mute">~${x.model_until || "-"}</td></tr>`).join("")}</tbody></table></div></div>`;
   $("#t-body").querySelectorAll("tr[data-code]").forEach((el) => el.addEventListener("click", () => open(el.dataset.code)));
+}
+
+// 🎯 가상 계좌 A(규칙 그대로)·B(1,000만 원) — core/paper.py
+function paperCard(p) {
+  if (!p || !p.ready) return `<div class="card c12"><h3>🎯 가상 계좌</h3><p class="mute">${p?.message || "아직 계산되지 않았습니다."}</p></div>`;
+  const A = p.A.stats, B = p.B.stats, kv2 = (k, v) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`;
+  const pc = (x, d = 1) => x == null ? "-" : `<b class="${signCls(x)}">${pct(x, d)}</b>`;
+  const wonS = (x) => x == null ? "-" : `<b class="${signCls(x)}">${x >= 0 ? "+" : "−"}${won(Math.abs(x))}원</b>`;
+  // 평가액 곡선 (B vs 같은 기간 KOSPI)
+  const cv = p.B.curve, W = 520, H = 120, vals = cv.flatMap((x) => [x.equity, x.kospi]).filter((v) => v != null);
+  const lo = Math.min(...vals, p.capital * 0.98), hi = Math.max(...vals, p.capital * 1.02);
+  const X = (i) => cv.length < 2 ? W / 2 : (i / (cv.length - 1)) * (W - 10) + 5, Y = (v) => H - 8 - ((v - lo) / (hi - lo || 1)) * (H - 16);
+  const line = (key, col, dash) => { const pts = cv.map((x, i) => x[key] == null ? null : `${X(i)},${Y(x[key])}`).filter(Boolean).join(" ");
+    return pts ? `<polyline fill="none" stroke="${col}" stroke-width="2" ${dash ? 'stroke-dasharray="4 3"' : ""} points="${pts}"/>` : ""; };
+  const chart = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:${H}px"><line x1="0" x2="${W}" y1="${Y(p.capital)}" y2="${Y(p.capital)}" stroke="#ccd3df" stroke-dasharray="2 3"/>
+    ${line("kospi", "#9aa5b8", true)}${line("equity", css("--accent") || "#5b4be0", false)}</svg>
+    <div class="small mute">— B 계좌 평가액 · ┄ 같은 기간 KOSPI (1,000만 원 기준) · ${p.start} ~ ${p.last}</div>`;
+  const posRow = (x) => `<tr data-code="${x.code}"><td>${x.name}</td><td class="small">${String(x.signal).slice(5)} · ${x.rank}위${x.an8 != null ? ` · ${x.an8}/8` : ""}</td><td>${String(x.buy_date).slice(5)}</td>` +
+    `<td>${won(x.buy)}</td><td>${x.qty.toLocaleString()}</td><td>${won(x.last)}</td><td>${pc(x.now_ret)}</td><td>${x.days_left}일</td></tr>`;
+  const posHead = `<tr><th>종목</th><th>기록일·순위·사례</th><th>매수일</th><th>매수가</th><th>수량</th><th>현재가</th><th>손익(비용 후)</th><th>남은 보유</th></tr>`;
+  const bCodes = new Set(p.B.open.map((x) => x.code)), aOnly = p.A.open.filter((x) => !bCodes.has(x.code));
+  const closedRow = (x) => `<tr data-code="${x.code}"><td>${x.name}</td><td>${String(x.buy_date).slice(5)} ${won(x.buy)}</td><td>${String(x.sell_date).slice(5)} ${won(x.sell)}</td><td>${pc(x.ret)}</td><td>${wonS(x.pnl)}</td></tr>`;
+  return `<div class="card c12"><h3>🎯 가상 계좌 (${p.start} 시작 · 매수 대상 = 상위 ${p.rule.top} 중 사례 ${p.rule.an8_min}/8 이상 · 종목당 ${won(p.per)}원 · 다음날 시가 매수 → ${p.hold}거래일 뒤 종가 매도 · 손절·분할 없음)</h3>
+    <div class="grid" style="margin:0">
+      <div class="c4"><h4 style="margin:4px 0">B. 1,000만 원 실전 계좌</h4>
+        ${kv2("평가액", `<b>${won(B.equity)}원</b>`)}${kv2("수익률", pc(B.ret))}${kv2(`같은 기간 KOSPI${B.kospi_last && B.kospi_last < p.last ? ` (~${B.kospi_last.slice(5)})` : ""}`, pc(B.kospi_ret))}
+        ${kv2("최대 낙폭", pc(B.mdd))}${kv2("평균 투자 비중", pct0(B.exposure))}${kv2("보유 / 최대", `${B.n_open} / ${Math.floor(p.capital / p.per)}종목 · 현금 ${won(B.cash)}원`)}
+        ${kv2("자금 부족 등으로 건너뜀", `${B.n_skipped}건`)}</div>
+      <div class="c4"><h4 style="margin:4px 0">A. 규칙 그대로 (자금 제한 없음)</h4>
+        ${kv2("매수 건수", `${A.n_buys}건 (보유 ${A.n_open} · 매도 ${A.n_closed})`)}${kv2("투입 합계", `${won(A.invested)}원`)}
+        ${kv2("손익 (실현 + 평가)", wonS(A.pnl))}${kv2("투입 대비 수익률", pc(A.ret_on_invested))}${kv2("승률 (매도 완료)", A.win_rate == null ? "-" : pct0(A.win_rate))}${kv2("평균 수익 (매도 완료)", pc(A.avg_ret))}</div>
+      <div class="c4">${chart}</div>
+    </div>
+    <h4 style="margin:12px 0 4px">B 계좌 보유 종목 (${p.B.open.length})</h4>
+    ${p.B.open.length ? `<div class="scrollbox" style="max-height:260px"><table class="click"><thead>${posHead}</thead><tbody>${p.B.open.map(posRow).join("")}</tbody></table></div>` : `<p class="mute small">보유 종목 없음</p>`}
+    ${aOnly.length ? `<h4 style="margin:12px 0 4px">A에만 있는 보유 (B는 자금 부족 등으로 못 산 종목, ${aOnly.length})</h4><div class="scrollbox" style="max-height:200px"><table class="click"><thead>${posHead}</thead><tbody>${aOnly.map(posRow).join("")}</tbody></table></div>` : ""}
+    <details style="margin-top:10px"><summary class="small" style="cursor:pointer"><b>매도 완료 내역</b> · B ${p.B.closed.length}건 / A ${p.A.closed.length}건${p.B.skipped.length ? ` · B 건너뜀 ${p.B.skipped.length}건` : ""}</summary>
+      <div class="grid" style="margin:6px 0 0"><div class="c6"><div class="small mute">B 계좌</div><div class="scrollbox" style="max-height:240px"><table class="click"><thead><tr><th>종목</th><th>매수</th><th>매도</th><th>수익률</th><th>손익</th></tr></thead><tbody>${p.B.closed.map(closedRow).join("") || '<tr><td colspan="5" class="mute">아직 없음 (첫 매도는 매수 20거래일 뒤)</td></tr>'}</tbody></table></div></div>
+      <div class="c6"><div class="small mute">B 건너뜀</div><div class="scrollbox" style="max-height:240px"><table class="click"><thead><tr><th>날짜</th><th>종목</th><th>사유</th></tr></thead><tbody>${p.B.skipped.map((x) => `<tr data-code="${x.code}"><td>${String(x.date).slice(5)}</td><td>${x.name}</td><td>${x.why}</td></tr>`).join("") || '<tr><td colspan="3" class="mute">없음</td></tr>'}</tbody></table></div></div></div></details>
+    <p class="small mute" style="margin:8px 0 0">매일 데이터 갱신 때 성과 기록 스냅샷만으로 다시 계산합니다(미래 정보 없음). 이미 보유한 종목이 다시 대상이 되면 추가 매수하지 않습니다. 비용(왕복 약 0.43%) 반영, 정수 주. 손익(비용 후)은 지금 팔았을 때 기준.</p></div>`;
 }
 
 // 매수 대상 기록 → 종목별 1행 (최근 기록 순), 기록마다 작은 칩. 스크롤 상자 안에 표시.

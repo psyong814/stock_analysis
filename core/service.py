@@ -323,8 +323,8 @@ class Service:
                                 if "an8_pos" in buy and pd.notna(r.an8_pos) and r.an8_pos >= 7]})
 
     def tracking(self) -> dict:
-        from core import tracking
-        return _py(tracking.summary())
+        from core import paper, tracking
+        return _py({**tracking.summary(), "paper": paper.load()})
 
     def market(self) -> dict:
         c = index_timing.load_kospi()
