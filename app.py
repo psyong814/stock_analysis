@@ -98,7 +98,9 @@ def index():
 
 @app.get("/api/status")
 def status():
-    return jsonify({**svc.status(), "update": _update, "retrain": {"running": _retrain["running"], "step": _retrain["step"]}})
+    from core import progress
+    up = {**_update, "progress": progress.read() if _update["running"] else None}
+    return jsonify({**svc.status(), "update": up, "retrain": {"running": _retrain["running"], "step": _retrain["step"]}})
 
 
 @app.get("/api/search")
@@ -122,6 +124,12 @@ def analyze(code):
 @app.get("/api/recommendations")
 def recommendations():
     return jsonify(svc.recommendations(_capital(), max_pos=max(_arg("max_pos", config.MAX_POSITIONS, int), 1)))
+
+
+@app.get("/api/quote/<code>")
+def quote(code):
+    from core import quote as q
+    return jsonify(q.quote(code))
 
 
 @app.get("/api/groups")
@@ -155,6 +163,8 @@ def market():
 
 
 def _run_update():
+    from core import progress
+    progress.clear()
     _update.update(running=True, started=datetime.now().isoformat(timespec="seconds"), ok=None, log="")
     try:
         p = subprocess.run([sys.executable, "-m", "scripts.daily_update"], cwd=config.ROOT,

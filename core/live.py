@@ -220,6 +220,13 @@ def annotate_analog(cs: pd.DataFrame) -> pd.DataFrame:
     cs.loc[uni, "an_rank"] = cs.loc[uni, "an_ex_raw"].rank(pct=True)
     cs["avoid_strength"] = np.where(cs.grade != "회피", None,
                                     np.where(cs["an_rank"].fillna(cs["an_ex_raw"].rank(pct=True)) < 0.5, "강", "약"))
+    # 매수 등급: 종목 화면의 '가장 비슷했던 과거 사례 8개' 중 이후 20일 플러스 개수 (P2-j 가설, research.md §7-O)
+    cs["an8_pos"], cs["an8_n"] = np.nan, np.nan
+    for i in np.flatnonzero((cs.grade == "매수").to_numpy()):
+        r = cs.iloc[i]
+        q = analog.query(lib, np.asarray(r["shape"]), r[analog.CTX].to_numpy("float64"), code=r["code"])
+        cs.iat[i, cs.columns.get_loc("an8_pos")] = sum(x["h20"] > 0 for x in q["cases"])
+        cs.iat[i, cs.columns.get_loc("an8_n")] = len(q["cases"])
     cs.to_parquet(CS_PATH, index=False)
     return cs
 

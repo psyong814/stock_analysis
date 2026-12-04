@@ -18,6 +18,7 @@ from tqdm import tqdm
 
 import config
 from core import data_loader as dl
+from core import progress
 from core.universe import add_universe_flags, universe_summary
 
 
@@ -48,7 +49,8 @@ def main():
         targets = listing if not args.limit else listing.head(args.limit)
         ok = empty = fail = 0
         t0 = time.time()
-        for row in tqdm(targets.itertuples(index=False), total=len(targets), desc="prices", mininterval=5):
+        progress.stage("시세 수집", total=len(targets))
+        for i, row in enumerate(tqdm(targets.itertuples(index=False), total=len(targets), desc="prices", mininterval=5)):
             try:
                 n = dl.update_prices(row.code, row.status, full=args.full)
                 ok += n > 0
@@ -57,8 +59,11 @@ def main():
                 fail += 1
                 log.warning("%s %s 실패: %s", row.code, row.name, e)
             time.sleep(config.REQUEST_SLEEP)
+            if i % 10 == 9 or i == len(targets) - 1:
+                progress.tick(i + 1, fail)
         log.info("가격 수집 완료: 성공 %d, 데이터없음 %d, 실패 %d (%.1f분)",
                  ok, empty, fail, (time.time() - t0) / 60)
+        progress.stage("지수·패널 정리")
         dl.update_index()
         log.info("지수 수집 완료")
 

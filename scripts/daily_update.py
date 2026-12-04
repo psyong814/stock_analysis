@@ -7,12 +7,14 @@ import subprocess
 import sys
 
 import config
-from core import index_timing, live
+from core import index_timing, live, progress
 
 if __name__ == "__main__":
     r = subprocess.run([sys.executable, "-m", "scripts.collect_data"], cwd=config.ROOT)
     if r.returncode != 0:
         sys.exit("시세 수집 실패")
+    progress.stage("KOSPI 시세")
     index_timing.update_kospi()
+    progress.stage("등급·그룹·사례 계산")
     cs = live.build_all()
     print(f"갱신 완료: 기준일 {cs.date.max().date()}, {len(cs)}종목")

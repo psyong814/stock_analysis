@@ -17,3 +17,9 @@ __pycache__/
 venv/
 .idea/
 .env
+
+# 빌드 산출물·로그·백업 (재생성 가능)
+build/
+logs/
+backups/
+*.exe

@@ -226,6 +226,7 @@ class Service:
         uni = self.cs[self.cs.in_universe & self.cs.an_ex_raw.notna()] if "an_ex_raw" in self.cs else None
         q["rank"] = float((uni.an_ex_raw < q["raw"]["ex20"]).mean()) if uni is not None and len(uni) else None
         q["avoid_strength"] = row.get("avoid_strength")
+        q["n_pos8"] = sum(x["h20"] > 0 for x in q["cases"])
         return q
 
     def _similar(self, row: pd.Series, c: int, k: int = 6) -> list[dict]:
@@ -309,13 +310,17 @@ class Service:
         per = capital / max_pos
         items = [{"code": r.code, "name": r["name"], "close": r.close, "group": self.prod.names[int(r.cluster)],
                   "rank": r.rank_, **self._rank_pos(r.score), "match_conf": r.match_conf, "amount": per,
+                  "an8": None if pd.isna(r.get("an8_pos", np.nan)) else int(r.an8_pos),
+                  "pick": bool(pd.notna(r.get("an8_pos", np.nan)) and r.an8_pos >= 7),
                   "group_ret20": self.assets["hstats"][int(r.cluster)][20]["mean"]}
                  for _, r in buy.head(top).iterrows()]
         avoid = uni[uni.grade == "회피"].sort_values("rank_").head(10)
         return _py({"status": self.status(), "buy": items, "n_buy": len(buy), "hold_days": HOLD_DAYS,
                     "avoid_examples": [{"code": r.code, "name": r["name"], "group": self.prod.names[int(r.cluster)], "rank": r.rank_}
                                        for _, r in avoid.iterrows()],
-                    "group_mix": buy.cluster.map(self.prod.names).value_counts().to_dict()})
+                    "group_mix": buy.cluster.map(self.prod.names).value_counts().to_dict(),
+                    "an8_all": [{"code": r.code, "name": r["name"], "an8": int(r.an8_pos)} for _, r in buy.iterrows()
+                                if "an8_pos" in buy and pd.notna(r.an8_pos) and r.an8_pos >= 7]})
 
     def tracking(self) -> dict:
         from core import tracking

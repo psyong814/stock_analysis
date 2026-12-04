@@ -132,3 +132,10 @@ footer{margin-top:20px;font-size:12px;color:var(--mute)}
 .rt-log{margin:8px 0 0;padding:8px 10px;max-height:190px;overflow:auto;background:var(--soft);border-radius:8px;font:11.5px/1.5 Consolas,monospace;color:var(--mute);white-space:pre-wrap;word-break:break-all}
 .rt-last{margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px}
 .rt-last ul{margin:6px 0 0;padding-left:18px;color:var(--mute);font-size:12px}
+
+/* 성과 기록: 긴 표는 스크롤 상자 안에서, 제목 행 고정 */
+.scrollbox{max-height:420px;overflow-y:auto;border:1px solid var(--line);border-radius:8px}
+.scrollbox table{margin:0}
+.scrollbox thead th{position:sticky;top:0;background:var(--soft);z-index:1}
+.rec-chip{display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border:1px solid var(--line);border-radius:99px;font-size:12px;white-space:nowrap}
+#t-quote{margin-top:4px}

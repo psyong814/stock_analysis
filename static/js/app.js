@@ -58,14 +58,35 @@ async function loadStatus() {
       `시장 레짐: ${s.regime || "-"}<br>모델 학습 ~${s.model_trained_until}`;
     const u = s.update || {}, rt = s.retrain || {}, b = $("#refresh-side");
     b.disabled = !!(u.running || rt.running); b.textContent = u.running ? "⏳ 갱신 중…" : rt.running ? "⏳ 재학습 중…" : "↻ 데이터 갱신";
-    $("#refresh-info").innerHTML = u.running ? `${u.started?.slice(11, 16)} 시작 · 약 30~40분`
+    $("#refresh-info").innerHTML = u.running ? updProgress(u)
       : rt.running ? `${rt.step || "재학습"} · 끝나면 새 모델로 교체`
       : u.finished ? `마지막 갱신 ${u.finished.replace("T", " ").slice(5, 16)} · ${u.ok ? "성공" : '<span class="t-avoid">실패</span>'}` : "장 마감 후 하루 1번 · 성과 기록 포함";
     if (u.running !== loadStatus._running && loadStatus._running) { if (view === "track") loadTrack(); }
     loadStatus._running = u.running;
+    clearTimeout(loadStatus._t);
+    if (u.running) loadStatus._t = setTimeout(loadStatus, 10000);           // 갱신 중에는 10초마다 진행률 갱신
   } catch (e) { $("#status").textContent = "서버 연결 실패"; }
 }
 setInterval(loadStatus, 60000);
+// 데이터 갱신 진행률: 단계 n/4 · 시세 수집이면 종목 수·실패·남은 시간(최근 속도 기준)
+function updProgress(u) {
+  const p = u.progress, head = `${u.started?.slice(11, 16)} 시작`;
+  if (!p || !p.stage) return `${head} · 준비 중…`;
+  const now = Date.now() / 1000, el = Math.max(now - p.stage_started, 1);
+  let s = `${head} · <b>${p.step ?? "-"}/${p.steps} ${p.stage}</b>`;
+  if (p.total) {
+    // 남은 시간 = 최근 약 3분(이 화면이 본 진행 기록) 속도 기준, 기록이 부족하면 단계 시작 이후 평균
+    const H = (updProgress._h = (updProgress._h || []).filter((x) => x.st === p.stage_started && p.ts - x.ts <= 180));
+    if (!H.length || H[H.length - 1].ts !== p.ts) H.push({ ts: p.ts, done: p.done, st: p.stage_started });
+    const recent = H.length >= 2 && H[H.length - 1].ts - H[0].ts >= 30 ? (H[H.length - 1].done - H[0].done) / (H[H.length - 1].ts - H[0].ts) : null;
+    const pc = p.done / p.total, rate = recent ?? p.done / el, left = rate > 0 ? (p.total - p.done) / rate / 60 : null;
+    s += `<div class="bar" style="margin:4px 0"><i style="width:${Math.max(2, pc * 100)}%"></i></div>` +
+      `${p.done.toLocaleString()} / ${p.total.toLocaleString()} (${pct0(pc)})` + (p.fail ? ` · <span class="t-avoid">실패 ${p.fail}</span>` : "") +
+      (left != null && p.done > 20 ? ` · 약 ${Math.ceil(left)}분 남음` : "");
+    if (now - p.ts > 120) s += `<br><span class="t-avoid">2분 넘게 진행이 없습니다 (인터넷 연결 확인)</span>`;
+  } else s += ` · ${Math.floor(el / 60)}분째`;
+  return s;
+}
 async function startRefresh() {
   const n = new Date(), wd = n.getDay(), hm = n.getHours() * 60 + n.getMinutes();
   if (wd >= 1 && wd <= 5 && hm >= 8 * 60 && hm < 15 * 60 + 40 &&
@@ -162,7 +183,30 @@ async function analyze(code) {
     .map(([k, v]) => `<div><span class="mute small">${k}</span><b>${v ?? "-"}</b></div>`).join("");
 }
 
+// 참고용 현재가 (네이버 오늘 봉, 60초 캐시). 분석·등급은 종가 기준 그대로.
+let quoteTimer = null;
+async function loadQuote(d) {
+  clearTimeout(quoteTimer);
+  const el = $("#t-quote"); if (!el) return;
+  if (!d || !["analyze", "groups", "backtest", "fund"].includes(view)) { el.innerHTML = ""; return; }
+  const q = await api(`/api/quote/${d.code}`).catch(() => null);
+  if (current !== d.code) return;
+  if (!q || q.error || !q.date || q.date <= String(d.date).slice(0, 10)) { el.innerHTML = ""; return; }
+  const n = new Date(), wd = n.getDay(), hm = n.getHours() * 60 + n.getMinutes();
+  const today = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`;
+  const live = q.date === today && wd >= 1 && wd <= 5 && hm >= 9 * 60 && hm < 15 * 60 + 30;
+  const vsBase = q.price / d.close - 1, vsPrev = q.prev_close ? q.price / q.prev_close - 1 : null, p = d.plan || {};
+  let warn = "";
+  if (p.stop && q.price <= p.stop) warn = ` · <span class="pill g-avoid">참고 손절가(${won(p.stop)}) 아래</span>`;
+  else if (p.target && q.price >= p.target) warn = ` · <span class="pill g-buy">참고 목표가(${won(p.target)}) 도달</span>`;
+  el.innerHTML = `<span class="pill g-neutral">${live ? "현재가" : `${q.date.slice(5)} 종가`}</span> <b class="${signCls(vsPrev)}">${won(q.price)}</b>` +
+    (vsPrev == null ? "" : ` <span class="${signCls(vsPrev)}">${vsPrev >= 0 ? "▲" : "▼"} ${pct(Math.abs(vsPrev), 2).replace("+", "")}</span>`) +
+    ` <span class="mute">· 분석 기준가(${String(d.date).slice(5, 10)} 종가) 대비 ${pct(vsBase, 1)} · ${q.source} ${q.fetched} 조회, 지연 가능·참고용${live ? "" : " (데이터 갱신 전)"}</span>${warn}`;
+  if (live) quoteTimer = setTimeout(() => current === d.code && loadQuote(d), 60000);
+}
+
 function setHeader(d) {
+  loadQuote(d);
   if (!d) { $("#t-name").textContent = "종목을 검색하세요"; ["#t-code", "#t-close", "#t-chg", "#t-date"].forEach((s) => ($(s).textContent = "")); return; }
   $("#t-name").textContent = d.name; $("#t-code").textContent = `${d.code} · ${d.market}`;
   $("#t-close").textContent = won(d.close); $("#t-close").className = "big " + signCls(d.change);
@@ -230,7 +274,9 @@ function drawAnalog(a) {
      <p class="small mute" style="margin:8px 0 0">모양(120일)과 상황(수익률·이평 거리·변동성·거래량 등 18개)이 가장 비슷했던 과거 ${a.k}개 사례가 이후 실제로 어땠는지입니다.
      '보정'은 2019~2026 실전 검증에서 이 숫자가 실제로 얼마나 맞았는지로 고친 값입니다(사례 그대로의 숫자는 극단에서 과장됨).
      검증상 <b>하위 판별(약할 종목 거르기)은 잘 맞고, 상위는 효과가 작아</b> 매수 등급은 바꾸지 않고 참고·회피 강도로만 씁니다.</p>`;
-  $("#h-cases").textContent = `가장 비슷했던 과거 사례 ${a.cases.length}개 — 회색 = 당시까지 120일, 색 선 = 그 후 실제 21일 (빨강 상승·파랑 하락)`;
+  $("#h-cases").innerHTML = `가장 비슷했던 과거 사례 ${a.cases.length}개 — 회색 = 당시까지 120일, 색 선 = 그 후 실제 21일 (빨강 상승·파랑 하락)` +
+    (a.n_pos8 != null ? ` · <span class="pill ${a.n_pos8 === 8 ? "g-buy" : a.n_pos8 >= 7 ? "g-neutral" : ""}">${a.n_pos8}/${a.cases.length} 플러스</span>` : "") +
+    (a.n_pos8 >= 7 && lastAnalysis?.recommendation?.grade === "매수" ? ` <span class="small" style="font-weight:400">매수 등급 + 사례 ${a.n_pos8}/8 — 검증상 상대적으로 나았던 조합 (20일 이익 확률 ${a.n_pos8 === 8 ? "61" : "56"}%)</span>` : "");
   $("#analog-cases").innerHTML = a.cases.map((x) => {
     const last = x.shape[x.shape.length - 1], fut = x.fz.map((v) => last + v);
     const sc = scaleOf([x.shape, fut]), y = yOf(sc), col = x.h20 >= 0 ? css("--up") : css("--down");
@@ -354,19 +400,25 @@ async function loadRecs() {
   const groups = [...new Set(r.buy.map((b) => b.group))], oneGroup = groups.length === 1;
   const rankCell = (b) => b.rank_pos ? `<b>${b.rank_pos}위</b> <span class="mute small">/ ${b.n_uni}</span>` : topPct(b.rank);
   const confCell = (b) => { const [l, c] = confLvl(b.match_conf); return `<span class="pill ${c}">${l}</span> <span class="mute small">${pct0(b.match_conf)}</span>`; };
-  const ncol = oneGroup ? 4 : 5;
-  $("#r-buy").innerHTML = `<tr><th>종목</th><th>종가</th>${oneGroup ? "" : "<th>그룹 (20일 평균)</th>"}<th>모델 순위</th><th title="매칭 그룹과 닮은 정도: 상 ≥30% · 중 10~30% · 하 <10%">신뢰</th></tr>` +
-    r.buy.map((b) => `<tr data-code="${b.code}"><td>${b.name}</td><td>${won(b.close)}</td>` +
+  const an8Cell = (n) => n == null ? '<span class="mute">-</span>' : `<span class="pill ${n === 8 ? "g-buy" : n >= 7 ? "g-neutral" : ""}" style="${n < 7 ? "color:var(--muted)" : ""}">${n}/8</span>`;
+  const ncol = oneGroup ? 5 : 6;
+  $("#r-buy").innerHTML = `<tr><th>종목</th><th>종가</th>${oneGroup ? "" : "<th>그룹 (20일 평균)</th>"}<th>모델 순위</th><th title="매칭 그룹과 닮은 정도: 상 ≥30% · 중 10~30% · 하 <10%">신뢰</th><th title="가장 비슷했던 과거 사례 8개 중 이후 20일이 플러스였던 수">사례 8개</th></tr>` +
+    r.buy.map((b) => `<tr data-code="${b.code}"${b.pick ? ' style="background:var(--buy-bg)"' : ""}><td>${b.pick ? "🎯 " : ""}${b.name}</td><td>${won(b.close)}</td>` +
       (oneGroup ? "" : `<td>${b.group} <span class="${signCls(b.group_ret20)} small">${pct(b.group_ret20)}</span></td>`) +
-      `<td>${rankCell(b)}</td><td>${confCell(b)}</td></tr>`).join("") +
+      `<td>${rankCell(b)}</td><td>${confCell(b)}</td><td>${an8Cell(b.an8)}</td></tr>`).join("") +
     `<tr><td colspan="${ncol}" class="mute small">` +
       (oneGroup && r.buy.length ? `그룹 <b>${groups[0]}</b> (과거 20일 평균 <span class="${signCls(r.buy[0].group_ret20)}">${pct(r.buy[0].group_ret20)}</span>) · ` : "") +
       `종목당 ${won(r.buy[0]?.amount || 0)}원 · 권장 보유 ${r.hold_days}거래일 · 매수 등급 총 ${r.n_buy}종목 중 상위 ${r.buy.length}개 · 그룹 구성 ${Object.entries(r.group_mix).map(([k, v]) => `${k} ${v}`).join(", ")}<br>` +
-      `신뢰 = 매칭 그룹과 닮은 정도(상 ≥30% · 중 10~30% · 하 <10%). 그룹 통계를 그 종목에 적용해도 되는 정도이며 수익 예측은 아닙니다.</td></tr>`;
+      `신뢰 = 매칭 그룹과 닮은 정도(상 ≥30% · 중 10~30% · 하 <10%). 그룹 통계를 그 종목에 적용해도 되는 정도이며 수익 예측은 아닙니다.<br>` +
+      `사례 8개 = 종목 화면의 '가장 비슷했던 과거 사례 8개' 중 이후 20일이 플러스였던 수. 검증(2019~2026): 매수 등급 중 <b>8/8</b>(약 2%)은 20일 평균 +6.4%·이익 확률 61%, 7/8 +4.9%·56%, 그 외 +0.9~2.4%·47~52%. 아직 검증 중인 가설이며 KOSPI 대비 우위는 미확인.<br>` +
+      `<b>🎯 매수 대상</b> (위 상위 10개 중 사례 7/8 이상, 종목당 ${won(r.buy[0]?.amount || 0)}원): ${r.buy.filter((b) => b.pick).map((b) => `${b.name} ${b.an8}/8`).join(" · ") || "오늘은 없음 (매수 쉬기)"}<br>` +
+      `<b>매수 등급 전체 중 사례 7개 이상</b> (참고): ${(r.an8_all || []).length ? r.an8_all.map((x) => `<a href="#" data-open="${x.code}">${x.name}</a> ${x.an8}/8`).join(" · ") : "오늘은 없음"}</td></tr>`;
   $("#r-avoid").innerHTML = `<tr><th>종목</th><th>그룹</th></tr>` + r.avoid_examples.map((a) => `<tr data-code="${a.code}"><td>${a.name}</td><td>${a.group}</td></tr>`).join("");
   loadMarket();
 }
-["#r-buy", "#r-avoid"].forEach((id) => $(id).addEventListener("click", (e) => { const tr = e.target.closest("tr[data-code]"); if (tr) open(tr.dataset.code); }));
+["#r-buy", "#r-avoid"].forEach((id) => $(id).addEventListener("click", (e) => {
+  const a = e.target.closest("[data-open]"); if (a) { e.preventDefault(); open(a.dataset.open); return; }
+  const tr = e.target.closest("tr[data-code]"); if (tr) open(tr.dataset.code); }));
 async function loadMarket() {
   const m = await api("/api/market"); const on = m.state.startsWith("ON");
   $("#mk-state").innerHTML = `<div class="hero ${on ? "t-buy" : "t-avoid"}">${on ? "상승 추세 (ON)" : "하락/약세 추세 (OFF)"}</div>` + kv([
@@ -402,16 +454,33 @@ async function loadTrack() {
       <p class="small mute" style="margin:8px 0 0">초과수익 = 같은 날 유니버스 전체 평균 대비. 수익 = 신호 다음날 시가 매수 → 5/10/20거래일 뒤 종가, 매매비용 0.43% 차감 (백테스트와 같은 방식). 검증값: 매수 약 +1.8%p, 회피 약 −1.4%p.</p></div>
     <div class="card c12"><h3>등급별 실전 성과 (날짜별 평균의 평균)</h3>
       <table><tr><th>구분</th><th>기록일</th><th>5일</th><th>10일</th><th>20일</th><th>20일 유니버스 대비</th><th>20일 이익 비율</th></tr>
-      ${row("추천5", "⭐ 추천 5종목")}${row("매수", '<span class="pill g-buy">매수</span>')}${row("중립", '<span class="pill g-neutral">중립</span>')}${row("회피", '<span class="pill g-avoid">회피</span>')}${row("전체", "유니버스 전체")}</table></div>
-    <div class="card c12"><h3>추천 종목 기록 (최근 순, 클릭하면 분석)</h3>
-      <table class="click"><tr><th>기록일</th><th>순위</th><th>종목</th><th>그룹</th><th>기록일 종가</th><th>진입가(다음날 시가)</th><th>상태</th><th>현재까지</th><th>5일</th><th>10일</th><th>20일</th></tr>
+      ${row("매수대상", "🎯 매수 대상 (상위 10 중 사례 7/8+)")}${row("추천5", "⭐ 추천 5종목 (이전 규칙·사전 등록 기준)")}${row("사례8", "🧩 매수 · 사례 8/8 (가설)")}${row("사례7", "🧩 매수 · 사례 7/8 이상 (가설)")}${row("매수", '<span class="pill g-buy">매수</span>')}${row("중립", '<span class="pill g-neutral">중립</span>')}${row("회피", '<span class="pill g-avoid">회피</span>')}${row("전체", "유니버스 전체")}</table></div>
+    <div class="card c12"><h3>🎯 매수 대상 기록: 종목별 (매수 등급 상위 ${s.pick_rule?.top || 10} 중 사례 ${s.pick_rule?.an8_min || 7}/8 이상, 클릭하면 분석)</h3>
+      ${pickTable(s.picks || [], status, now)}
+      <p class="small mute" style="margin:8px 0 0">종목마다 추천된 날을 모았습니다. 각 기록 = 기록일(매수 등급 내 순위·사례 n/8) → 다음날 시가 진입 → 현재까지(비용 전) / 20일 확정(비용 후). 사례 기록은 2026-12-02부터.</p></div>
+    <div class="card c12"><details><summary class="small" style="cursor:pointer"><b>이전 규칙 기록: 매수 등급 순위 상위 5 (날짜순, ${(s.recs || []).length}건)</b> · 사전 등록 기준 '추천 5종목' 판정용</summary>
+      <div class="scrollbox"><table class="click"><thead><tr><th>기록일</th><th>순위</th><th>종목</th><th>그룹</th><th>기록일 종가</th><th>진입가(다음날 시가)</th><th>상태</th><th>현재까지</th><th>5일</th><th>10일</th><th>20일</th></tr></thead><tbody>
       ${s.recs.map((r) => `<tr data-code="${r.code}"><td>${r.asof}</td><td>${r.rank}</td><td>${r.name}</td><td class="small">${r.group || ""}</td><td>${won(r.close)}</td><td>${r.entry ? won(r.entry) : "-"}</td><td>${status(r)}</td>
-        <td class="${signCls(now(r))}">${now(r) == null ? "-" : pct(now(r))}</td>${[5, 10, 20].map((h) => `<td class="${signCls(r[`ret${h}`])}">${r[`ret${h}`] == null ? "-" : pct(r[`ret${h}`])}</td>`).join("")}</tr>`).join("")}</table>
-      <p class="small mute" style="margin:8px 0 0">'현재까지'는 비용 전 진입가 대비, 5/10/20일은 비용 후 확정 수익입니다.</p></div>
+        <td class="${signCls(now(r))}">${now(r) == null ? "-" : pct(now(r))}</td>${[5, 10, 20].map((h) => `<td class="${signCls(r[`ret${h}`])}">${r[`ret${h}`] == null ? "-" : pct(r[`ret${h}`])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+      <p class="small mute" style="margin:8px 0 0">'현재까지'는 비용 전 진입가 대비, 5/10/20일은 비용 후 확정 수익입니다.</p></details></div>
     <div class="card c12"><h3>기록일별 등급 수</h3>
-      <table><tr><th>기록일</th><th>매수</th><th>중립</th><th>회피</th><th>모델 학습 기준</th></tr>
-      ${s.daily.slice().reverse().map((x) => `<tr><td>${x.asof}</td><td>${x["매수"] || 0}</td><td>${x["중립"] || 0}</td><td>${x["회피"] || 0}</td><td class="mute">~${x.model_until || "-"}</td></tr>`).join("")}</table></div>`;
+      <div class="scrollbox" style="max-height:280px"><table><thead><tr><th>기록일</th><th>매수</th><th>중립</th><th>회피</th><th>모델 학습 기준</th></tr></thead><tbody>
+      ${s.daily.slice().reverse().map((x) => `<tr><td>${x.asof}</td><td>${x["매수"] || 0}</td><td>${x["중립"] || 0}</td><td>${x["회피"] || 0}</td><td class="mute">~${x.model_until || "-"}</td></tr>`).join("")}</tbody></table></div></div>`;
   $("#t-body").querySelectorAll("tr[data-code]").forEach((el) => el.addEventListener("click", () => open(el.dataset.code)));
+}
+
+// 매수 대상 기록 → 종목별 1행 (최근 기록 순), 기록마다 작은 칩. 스크롤 상자 안에 표시.
+function pickTable(picks, status, now) {
+  if (!picks.length) return `<p class="mute">아직 매수 대상 기록이 없습니다 (사례 기록은 2026-12-02부터, 다음 데이터 갱신 후 표시).</p>`;
+  const by = new Map();
+  picks.forEach((r) => { if (!by.has(r.code)) by.set(r.code, []); by.get(r.code).push(r); });
+  const chip = (r) => { const v = r.ret20 ?? now(r), c = signCls(v);
+    return `<span class="rec-chip"><b>${r.asof.slice(5)}</b> ${r.rank ? `${r.rank}위` : ""}${r.an8 != null ? `·${r.an8}/8` : ""} · 진입 ${r.entry ? won(r.entry) : "대기"}` +
+      `${v == null ? "" : ` → <span class="${c}">${pct(v)}</span>`} <span class="mute">(${r.ret20 != null ? "20일 확정" : status(r)})</span></span>`; };
+  const rows = [...by.entries()].map(([code, rs]) => { const last = rs[0], nv = now(last);
+    return `<tr data-code="${code}"><td><b>${last.name}</b><div class="small mute">${last.group || ""}</div></td><td>${rs.length}회</td><td>${last.asof}</td>` +
+      `<td>${last.entry ? won(last.entry) : "-"}</td><td class="${signCls(nv)}">${nv == null ? "-" : pct(nv)}</td><td>${rs.map(chip).join("")}</td></tr>`; }).join("");
+  return `<div class="scrollbox"><table class="click"><thead><tr><th>종목</th><th>추천 횟수</th><th>최근 기록일</th><th>최근 진입가</th><th>최근 현재까지</th><th>기록 (기록일 · 순위·사례 · 진입가 → 수익)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 // ---------------------------------------------------------------- 백테스트
