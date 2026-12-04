@@ -100,6 +100,10 @@ def index():
 def status():
     from core import progress
     up = {**_update, "progress": progress.read() if _update["running"] else None}
+    try:
+        up["summary"] = json.loads((config.DATA_DIR / "update_summary.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        up["summary"] = None
     return jsonify({**svc.status(), "update": up, "retrain": {"running": _retrain["running"], "step": _retrain["step"]}})
 
 
@@ -130,6 +134,29 @@ def recommendations():
 def quote(code):
     from core import quote as q
     return jsonify(q.quote(code))
+
+
+_mock_lock = threading.Lock()
+
+
+@app.get("/api/mock")
+def mock_status():
+    from core import autotrade
+    return jsonify(autotrade.status())
+
+
+@app.post("/api/mock/run")
+def mock_run():
+    from core import autotrade
+    from core.kis import KIS
+    if not _mock_lock.acquire(blocking=False):
+        return jsonify({"ok": False, "message": "이미 주문을 실행 중입니다."})
+    try:
+        return jsonify(autotrade.execute(KIS(mock=True)))
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "message": f"주문 실행 실패: {e}"})
+    finally:
+        _mock_lock.release()
 
 
 @app.get("/api/groups")

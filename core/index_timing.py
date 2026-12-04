@@ -24,6 +24,12 @@ def update_kospi() -> pd.Series:
     import FinanceDataReader as fdr
     k = fdr.DataReader("KS11", "2000-01-01").rename(columns=str.lower)[["open", "high", "low", "close"]]
     k.index = pd.to_datetime(k.index).tz_localize(None)
+    try:                                                       # FDR 지수는 하루 늦을 때가 있어 최근 30일은 네이버로 보완
+        from core.data_loader import naver_daily
+        nv = naver_daily("KOSPI", 30)[["open", "high", "low", "close"]]
+        k = pd.concat([k[~k.index.isin(nv.index)], nv]).sort_index()
+    except Exception:  # noqa: BLE001
+        pass
     k.index.name = "date"
     k.to_parquet(KOSPI_PATH)
     return k["close"]

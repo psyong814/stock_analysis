@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import logging
+import re
+import socket
 import time
 from pathlib import Path
 
@@ -127,6 +129,35 @@ def update_prices(code: str, status: str = "listed", full: bool = False) -> int:
     return len(df)
 
 
+NAVER_HOST = "fchart.stock.naver.com"
+NAVER_INDEX = {"KOSPI": "KOSPI", "KOSDAQ": "KOSDAQ"}
+_ITEM = re.compile(r'data="(\d{8})\|([\d.]+)\|([\d.]+)\|([\d.]+)\|([\d.]+)\|(\d+)"')
+
+
+def network_ok(host: str = NAVER_HOST, timeout: float = 3.0, port: int = 443) -> bool:
+    """시세 서버 주소 확인 + 접속 가능 여부 (DNS 실패·인터넷 끊김 감지용)."""
+    try:
+        socket.setdefaulttimeout(timeout)
+        socket.getaddrinfo(host, port)
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+    finally:
+        socket.setdefaulttimeout(None)
+
+
+def naver_daily(symbol: str, count: int = 30) -> pd.DataFrame:
+    """네이버 일봉 (종목코드 또는 KOSPI/KOSDAQ). 당일 봉까지 포함 — FDR 지수(KS11)는 하루 늦게 들어오는 경우가 있어 보완용."""
+    import requests
+    r = requests.get(f"https://{NAVER_HOST}/sise.nhn", params={"symbol": symbol, "timeframe": "day", "count": count, "requestType": 0},
+                     headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+    rows = _ITEM.findall(r.content.decode("euc-kr", errors="replace"))
+    df = pd.DataFrame(rows, columns=["date", "open", "high", "low", "close", "volume"])
+    df["date"] = pd.to_datetime(df["date"], format="%Y%m%d")
+    return df.set_index("date").astype("float64")
+
+
 def update_index() -> pd.DataFrame:
     frames = []
     for name, code in config.INDEX_CODES.items():
@@ -134,6 +165,12 @@ def update_index() -> pd.DataFrame:
         df = df[["open", "high", "low", "close", "volume"]].astype("float64")
         df.index = pd.to_datetime(df.index).tz_localize(None)
         df.index.name = "date"
+        try:                                                   # 최근 30일은 네이버 값으로 보완(당일 지수 포함)
+            nv = naver_daily(NAVER_INDEX[name], 30)
+            df = pd.concat([df[~df.index.isin(nv.index)], nv]).sort_index()
+            df.index.name = "date"
+        except Exception as e:  # noqa: BLE001
+            log.warning("%s 지수 네이버 보완 실패(FDR 값만 사용): %s", name, e)
         df["index"] = name
         frames.append(df.reset_index())
     out = pd.concat(frames, ignore_index=True)

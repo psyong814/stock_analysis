@@ -14,10 +14,10 @@ PATH = config.DATA_DIR / "update_progress.json"
 STEPS = ["시세 수집", "지수·패널 정리", "KOSPI 시세", "등급·그룹·사례 계산"]
 
 
-def stage(name: str, total: int | None = None):
-    """새 단계 시작."""
-    _write({"step": STEPS.index(name) + 1 if name in STEPS else None, "steps": len(STEPS), "stage": name,
-            "done": 0 if total else None, "total": total, "fail": 0, "stage_started": time.time()})
+def stage(name: str, total: int | None = None, step: int | None = None, note: str | None = None):
+    """새 단계 시작. step 을 주면 그 번호로 표시(예: 시세 수집 중 '인터넷 연결 대기'는 1단계 유지)."""
+    _write({"step": step or (STEPS.index(name) + 1 if name in STEPS else None), "steps": len(STEPS), "stage": name,
+            "done": 0 if total else None, "total": total, "fail": 0, "stage_started": time.time(), "note": note})
 
 
 def tick(done: int, fail: int = 0):
